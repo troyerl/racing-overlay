@@ -2,7 +2,7 @@
 
 use crate::config::OverlayConfig;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{format, CarRow, TelemetryFrame};
 
@@ -297,15 +297,46 @@ fn apply_table_focus(cars: &mut [CarRow], camera_car_idx: Option<i32>) {
 /// cars that appear in Relative, tight enough to avoid opposite-side SF flashes.
 const ONE_LAP_TINT_SECS: f32 = 10.0;
 
+/// Whole laps of race distance. A fractional part of exactly ½ stays in the
+/// lower bucket so a car half a lap away keeps the one-lap proximity rule.
+fn round_half_toward_zero(laps: f32) -> i32 {
+    if !laps.is_finite() {
+        return 0;
+    }
+    let truncated = laps.trunc();
+    let frac = (laps - truncated).abs();
+    if frac > 0.5 {
+        (truncated + laps.signum()) as i32
+    } else {
+        truncated as i32
+    }
+}
+
+/// Lap difference that stays put while two cars straddle the start/finish line.
+///
+/// `CarIdxLap` increments at the stripe, so `car_lap - focus_lap` is off by one
+/// until the other car crosses and blue/red rows blink off. Race distance
+/// (`lap + LapDistPct`) does not jump. Missing percentages fall back to the
+/// raw lap counter.
+fn race_lap_diff(car_lap: i32, car_pct: f32, focus_lap: i32, focus_pct: f32) -> i32 {
+    let integer = car_lap - focus_lap;
+    if car_pct < 0.0 || focus_pct < 0.0 {
+        return integer;
+    }
+    let continuous = integer as f32 + (car_pct - focus_pct);
+    round_half_toward_zero(continuous)
+}
+
 /// Apply lapped-traffic tint relative to a focus car.
 ///
 /// Only applied in race sessions — practice/qualifying ignore lap-down
 /// blue/red row coloring. iRacing Relative convention: red = car lapping
 /// you (`lap_ahead`), blue = traffic you're lapping.
 ///
-/// For a one-lap difference, tint only when the faster car is within
-/// [`ONE_LAP_TINT_SECS`] of catching the slower car. A difference of two or
-/// more laps is always tinted. Garage / not-in-world cars are never tinted.
+/// Lap relationship comes from [`race_lap_diff`], so a start/finish split does
+/// not clear the row. For a one-lap difference, tint only when the faster car
+/// is within [`ONE_LAP_TINT_SECS`] of catching the slower car. A difference of
+/// two or more laps is always tinted. Garage / not-in-world cars are never tinted.
 ///
 /// `focus_car_idx` overrides `is_player` when set (map uses camera/live focus
 /// while tables use the marked table-focus car).
@@ -352,7 +383,7 @@ fn apply_lap_tints(
         if car_lap <= 0 {
             continue;
         }
-        let lap_diff = car_lap - focus_lap;
+        let lap_diff = race_lap_diff(car_lap, car.lap_dist_pct, focus_lap, focus_pct);
         // Prefer LapDistPct (same basis as Relative); EstTime fallback.
         // Valid pct is enough — off-track / grass still have a lap % and must
         // tint when they're the car you're catching or being caught by.
@@ -404,6 +435,35 @@ pub fn build_relative(
     app: &serde_json::Value,
     groups: &serde_json::Value,
 ) -> Vec<TableRow> {
+    let mut scroll = 0;
+    build_relative_window(
+        cars,
+        cfg,
+        lap_est_hint,
+        sticky,
+        session_state,
+        session_type,
+        app,
+        groups,
+        None,
+        &mut scroll,
+    )
+}
+
+/// [`build_relative`] plus the seated car (kept even when focus is the camera)
+/// and a row offset. Positive scroll moves toward cars ahead of the focus.
+fn build_relative_window(
+    cars: &[CarRow],
+    cfg: &OverlayConfig,
+    lap_est_hint: f32,
+    sticky: Option<&mut RelativeOrderHysteresis>,
+    session_state: i32,
+    session_type: Option<&str>,
+    app: &serde_json::Value,
+    groups: &serde_json::Value,
+    seated_car_idx: Option<i32>,
+    scroll_rows: &mut i32,
+) -> Vec<TableRow> {
     let n_ahead = cfg.f64_key("relative", "rows_ahead", 3.0).max(0.0) as usize;
     let n_behind = cfg.f64_key("relative", "rows_behind", 3.0).max(0.0) as usize;
     // Ahead/behind are authoritative. `rows` is the on-screen total including you
@@ -417,6 +477,7 @@ pub fn build_relative(
             s.ahead_idxs.clear();
             s.behind_idxs.clear();
         }
+        *scroll_rows = 0;
         return Vec::new();
     };
 
@@ -424,7 +485,16 @@ pub fn build_relative(
     // is not yet on a usable track percentage.
     if use_grid_relative(session_state, cars, player) {
         return build_relative_by_position(
-            cars, player, n_ahead, n_behind, center, sticky, app, groups,
+            cars,
+            player,
+            n_ahead,
+            n_behind,
+            center,
+            sticky,
+            app,
+            groups,
+            seated_car_idx,
+            scroll_rows,
         );
     }
 
@@ -439,7 +509,8 @@ pub fn build_relative(
         if c.is_player || c.is_pace_car {
             continue;
         }
-        if !relative_include(c, player) {
+        let seated_self = Some(c.car_idx) == seated_car_idx && !is_true_empty_entry(c);
+        if !seated_self && !relative_include(c, player) {
             continue;
         }
         let Some(delta) = relative_gap_secs(c, player, lap_est) else {
@@ -459,50 +530,118 @@ pub fn build_relative(
 
     let mut ahead: Vec<_> = rels.iter().copied().filter(|(d, _)| *d > 0.0).collect();
     sticky_sort_by_delta(&mut ahead, &prev_ahead, true);
-    ahead.truncate(n_ahead);
 
     let mut behind: Vec<_> = rels.iter().copied().filter(|(d, _)| *d <= 0.0).collect();
     sticky_sort_by_delta(&mut behind, &prev_behind, false);
-    behind.truncate(n_behind);
 
     if let Some(s) = sticky {
         s.ahead_idxs = ahead.iter().map(|(_, c)| c.car_idx).collect();
         s.behind_idxs = behind.iter().map(|(_, c)| c.car_idx).collect();
     }
 
+    // Full track order: farthest ahead … nearest ahead, focus, nearest behind …
+    let mut full: Vec<(f32, &CarRow)> = ahead.iter().rev().copied().collect();
+    let player_at = full.len();
+    full.push((0.0, player));
+    full.extend(behind.iter().copied());
+    let visible = n_ahead + 1 + n_behind;
+    let take = visible.min(full.len().max(1));
+    let max_start = full.len().saturating_sub(take);
+    let mut base = player_at.saturating_sub(n_ahead);
+    if base + take > full.len() {
+        base = full.len().saturating_sub(take);
+    }
+    let start = (base as i32 - *scroll_rows).clamp(0, max_start as i32) as usize;
+    *scroll_rows = base as i32 - start as i32;
+    let window = &full[start..start + take];
+
+    let mut win_ahead: Vec<(f32, &CarRow)> = Vec::new();
+    let mut win_behind: Vec<(f32, &CarRow)> = Vec::new();
+    let mut saw_player = false;
+    for &(delta, c) in window {
+        if c.car_idx == player.car_idx {
+            saw_player = true;
+            continue;
+        }
+        if saw_player {
+            win_behind.push((delta, c));
+        } else {
+            win_ahead.push((delta, c));
+        }
+    }
+    if !saw_player && start > player_at {
+        win_behind = std::mem::take(&mut win_ahead);
+    }
+
+    let mut plain_gap: HashSet<i32> = HashSet::new();
+    // You stay on screen. While driving, that is the focus row; while
+    // spectating, the focus can scroll away and your seated row is pinned.
+    let pin_player = seated_car_idx.is_none() || seated_car_idx == Some(player.car_idx);
+    if pin_player && !saw_player {
+        if !win_ahead.is_empty() {
+            win_ahead.remove(0);
+        } else if !win_behind.is_empty() {
+            win_behind.pop();
+        }
+        saw_player = true;
+    }
+    pin_seated_relative(
+        cars,
+        player,
+        seated_car_idx,
+        lap_est,
+        n_ahead,
+        n_behind,
+        &mut win_ahead,
+        &mut win_behind,
+        &mut plain_gap,
+    );
+
     let mut rows = Vec::new();
-    if center {
-        for k in 0..(n_ahead.saturating_sub(ahead.len())) {
+    if center && start == 0 {
+        for k in 0..(n_ahead.saturating_sub(win_ahead.len())) {
             rows.push(empty_row(&format!("rel_top{k}")));
         }
     }
-    for (delta, c) in ahead.iter().rev() {
+    for (delta, c) in &win_ahead {
+        let plain = plain_gap.contains(&c.car_idx);
         rows.push(TableRow::from_car(
             c,
-            Some(*delta),
-            format!("{:.1}", delta.abs()),
+            if plain { None } else { Some(*delta) },
+            if plain {
+                "--".into()
+            } else {
+                format!("{:.1}", delta.abs())
+            },
             c.inactive,
             app,
         ));
     }
-    rows.push(TableRow::from_car(
-        player,
-        Some(0.0),
-        "0.0".into(),
-        player.inactive,
-        app,
-    ));
-    for (delta, c) in &behind {
+    if saw_player {
+        rows.push(TableRow::from_car(
+            player,
+            Some(0.0),
+            "0.0".into(),
+            player.inactive,
+            app,
+        ));
+    }
+    for (delta, c) in &win_behind {
+        let plain = plain_gap.contains(&c.car_idx);
         rows.push(TableRow::from_car(
             c,
-            Some(*delta),
-            format!("{:.1}", delta.abs()),
+            if plain { None } else { Some(*delta) },
+            if plain {
+                "--".into()
+            } else {
+                format!("{:.1}", delta.abs())
+            },
             c.inactive,
             app,
         ));
     }
-    if center {
-        for k in 0..(n_behind.saturating_sub(behind.len())) {
+    if center && start + take >= full.len() {
+        for k in 0..(n_behind.saturating_sub(win_behind.len())) {
             rows.push(empty_row(&format!("rel_bot{k}")));
         }
     }
@@ -558,6 +697,59 @@ fn use_grid_relative(session_state: i32, cars: &[CarRow], player: &CarRow) -> bo
     with_pct < 2 && with_est * 2 < ranked
 }
 
+fn pin_seated_relative<'a>(
+    cars: &'a [CarRow],
+    player: &CarRow,
+    seated_car_idx: Option<i32>,
+    lap_est: f32,
+    n_ahead: usize,
+    n_behind: usize,
+    win_ahead: &mut Vec<(f32, &'a CarRow)>,
+    win_behind: &mut Vec<(f32, &'a CarRow)>,
+    plain_gap: &mut HashSet<i32>,
+) {
+    let Some(seat) = seated_car_idx else {
+        return;
+    };
+    if seat == player.car_idx {
+        return;
+    }
+    let Some(seated) = cars.iter().find(|c| c.car_idx == seat) else {
+        return;
+    };
+    if seated.is_pace_car || is_true_empty_entry(seated) {
+        return;
+    }
+    if win_ahead.iter().any(|(_, c)| c.car_idx == seat)
+        || win_behind.iter().any(|(_, c)| c.car_idx == seat)
+    {
+        return;
+    }
+    let (delta, plain) = match relative_gap_secs(seated, player, lap_est) {
+        Some(d) => (d, false),
+        None => {
+            let ahead =
+                seated.position > 0 && player.position > 0 && seated.position < player.position;
+            (if ahead { 0.1 } else { -0.1 }, true)
+        }
+    };
+    if delta > 0.0 {
+        if n_ahead > 0 && win_ahead.len() >= n_ahead {
+            win_ahead[0] = (delta, seated);
+        } else {
+            win_ahead.insert(0, (delta, seated));
+        }
+    } else if n_behind > 0 && win_behind.len() >= n_behind {
+        let last = win_behind.len() - 1;
+        win_behind[last] = (delta, seated);
+    } else {
+        win_behind.push((delta, seated));
+    }
+    if plain {
+        plain_gap.insert(seat);
+    }
+}
+
 fn build_relative_by_position(
     cars: &[CarRow],
     player: &CarRow,
@@ -567,6 +759,8 @@ fn build_relative_by_position(
     sticky: Option<&mut RelativeOrderHysteresis>,
     app: &serde_json::Value,
     groups: &serde_json::Value,
+    seated_car_idx: Option<i32>,
+    scroll_rows: &mut i32,
 ) -> Vec<TableRow> {
     if let Some(s) = sticky {
         s.ahead_idxs.clear();
@@ -578,11 +772,14 @@ fn build_relative_by_position(
             if c.is_pace_car || c.position <= 0 {
                 return false;
             }
-            c.car_idx == player.car_idx || relative_include(c, player)
+            c.car_idx == player.car_idx
+                || Some(c.car_idx) == seated_car_idx
+                || relative_include(c, player)
         })
         .collect();
     ranked.sort_by_key(|c| c.position);
     let Some(pidx) = ranked.iter().position(|c| c.car_idx == player.car_idx) else {
+        *scroll_rows = 0;
         // Player not on grid yet -- still show top of qualify order.
         let mut rows: Vec<TableRow> = ranked
             .iter()
@@ -595,30 +792,72 @@ fn build_relative_by_position(
         return rows;
     };
 
-    let ahead_cars: Vec<&CarRow> = ranked[..pidx].iter().rev().take(n_ahead).copied().collect();
-    let behind_cars: Vec<&CarRow> = ranked[pidx + 1..].iter().take(n_behind).copied().collect();
+    let visible = n_ahead + 1 + n_behind;
+    let take = visible.min(ranked.len());
+    let max_start = ranked.len().saturating_sub(take);
+    let mut base = pidx.saturating_sub(n_ahead);
+    if base + take > ranked.len() {
+        base = ranked.len().saturating_sub(take);
+    }
+    let start = (base as i32 - *scroll_rows).clamp(0, max_start as i32) as usize;
+    *scroll_rows = base as i32 - start as i32;
+    let mut window: Vec<&CarRow> = ranked[start..start + take].to_vec();
+    if let Some(seat) = seated_car_idx {
+        if seat != player.car_idx && !window.iter().any(|c| c.car_idx == seat) {
+            if let Some(car) = ranked.iter().copied().find(|c| c.car_idx == seat) {
+                if let Some(slot) = window.iter().position(|c| c.car_idx != player.car_idx) {
+                    // Replace the row farthest from the focus.
+                    let focus_at = ranked.iter().position(|c| c.car_idx == player.car_idx);
+                    let mut far_i = slot;
+                    let mut far_d = 0usize;
+                    for (i, c) in window.iter().enumerate() {
+                        if c.car_idx == player.car_idx {
+                            continue;
+                        }
+                        let d = ranked
+                            .iter()
+                            .position(|r| r.car_idx == c.car_idx)
+                            .map(|o| o.abs_diff(focus_at.unwrap_or(pidx)))
+                            .unwrap_or(0);
+                        if d >= far_d {
+                            far_d = d;
+                            far_i = i;
+                        }
+                    }
+                    window[far_i] = car;
+                    window.sort_by_key(|c| c.position);
+                } else {
+                    window.push(car);
+                    window.sort_by_key(|c| c.position);
+                }
+            }
+        }
+    }
+    let player_at = window.iter().position(|c| c.car_idx == player.car_idx);
+    let ahead_n = player_at.unwrap_or(0);
+    let behind_n = player_at.map(|i| window.len() - i - 1).unwrap_or(0);
 
     let mut rows = Vec::new();
-    if center {
-        for k in 0..(n_ahead.saturating_sub(ahead_cars.len())) {
+    if center && start == 0 {
+        for k in 0..(n_ahead.saturating_sub(ahead_n)) {
             rows.push(empty_row(&format!("rel_top{k}")));
         }
     }
-    for c in ahead_cars.iter().rev() {
-        rows.push(TableRow::from_car(c, None, "--".into(), c.inactive, app));
+    for c in &window {
+        let gap = if c.car_idx == player.car_idx {
+            "0.0".into()
+        } else {
+            "--".into()
+        };
+        let gap_secs = if c.car_idx == player.car_idx {
+            Some(0.0)
+        } else {
+            None
+        };
+        rows.push(TableRow::from_car(c, gap_secs, gap, c.inactive, app));
     }
-    rows.push(TableRow::from_car(
-        player,
-        Some(0.0),
-        "0.0".into(),
-        player.inactive,
-        app,
-    ));
-    for c in &behind_cars {
-        rows.push(TableRow::from_car(c, None, "--".into(), c.inactive, app));
-    }
-    if center {
-        for k in 0..(n_behind.saturating_sub(behind_cars.len())) {
+    if center && start + take >= ranked.len() {
+        for k in 0..(n_behind.saturating_sub(behind_n)) {
             rows.push(empty_row(&format!("rel_bot{k}")));
         }
     }
@@ -667,9 +906,9 @@ fn estimate_lap_est(cars: &[CarRow]) -> f32 {
 /// Otherwise lists from P1. Pin-podium is race-only.
 ///
 /// Qualifying/practice order by best lap and renumber 1..N. Race sessions keep
-/// live race positions so the table matches iRacing Results. When spectating
-/// as a pure spectator, the seated player's ghost entry is omitted — but if you
-/// are still racing and just watching another car, you stay in the field.
+/// live race positions so the table matches iRacing Results. While the camera
+/// is on someone else, your seated car stays in the window (greyed if you are
+/// off track). A nameless entry with no position and no track presence is omitted.
 ///
 /// Pin-podium keeps P1–P3 at the top whenever centering (race or practice;
 /// qualifying already lists from P1).
@@ -685,6 +924,33 @@ pub fn build_standings(
     camera_car_idx: Option<i32>,
     seated_car_idx: Option<i32>,
     standings_sticky: Option<&mut StandingsOrderHysteresis>,
+) -> Vec<TableRow> {
+    let mut scroll = 0;
+    build_standings_window(
+        cars,
+        cfg,
+        app,
+        groups,
+        session_type,
+        camera_car_idx,
+        seated_car_idx,
+        standings_sticky,
+        &mut scroll,
+    )
+}
+
+/// [`build_standings`] plus a row offset. Positive scroll moves toward P1 /
+/// cars ahead of the default window. The value is clamped to the field.
+fn build_standings_window(
+    cars: &[CarRow],
+    cfg: &OverlayConfig,
+    app: &serde_json::Value,
+    groups: &serde_json::Value,
+    session_type: Option<&str>,
+    camera_car_idx: Option<i32>,
+    seated_car_idx: Option<i32>,
+    standings_sticky: Option<&mut StandingsOrderHysteresis>,
+    scroll_rows: &mut i32,
 ) -> Vec<TableRow> {
     let field = standings_field_cars(cars, camera_car_idx, seated_car_idx);
 
@@ -765,8 +1031,9 @@ pub fn build_standings(
                 } else {
                     slots = slots.max(1);
                 }
-                let picked =
+                let mut picked =
                     pick_context_indices(&idxs, pidx, player, &podium_set, slots, above, below);
+                slide_context_window(&idxs, &podium_set, &mut picked, scroll_rows);
                 let context: Vec<TableRow> =
                     picked.iter().map(|&i| build_at(ordered[i], i)).collect();
                 podium.extend(context);
@@ -776,10 +1043,13 @@ pub fn build_standings(
                 podium
             } else {
                 let take = target.min(ordered.len().max(1));
-                let mut start = pidx.saturating_sub(above);
-                if start + take > ordered.len() {
-                    start = ordered.len().saturating_sub(take);
+                let mut base = pidx.saturating_sub(above);
+                if base + take > ordered.len() {
+                    base = ordered.len().saturating_sub(take);
                 }
+                let max_start = ordered.len().saturating_sub(take);
+                let start = (base as i32 - *scroll_rows).clamp(0, max_start as i32) as usize;
+                *scroll_rows = base as i32 - start as i32;
                 let mut rows: Vec<TableRow> = ordered[start..start + take]
                     .iter()
                     .enumerate()
@@ -791,17 +1061,23 @@ pub fn build_standings(
                 rows
             }
         }
-        _ if target == 0 => ordered
-            .iter()
-            .enumerate()
-            .map(|(i, c)| build_at(c, i))
-            .collect(),
-        _ => {
-            let mut rows: Vec<TableRow> = ordered
+        _ if target == 0 => {
+            *scroll_rows = 0;
+            ordered
                 .iter()
-                .take(target.max(1))
                 .enumerate()
                 .map(|(i, c)| build_at(c, i))
+                .collect()
+        }
+        _ => {
+            let take = target.max(1).min(ordered.len());
+            let max_start = ordered.len().saturating_sub(take);
+            let start = (0i32 - *scroll_rows).clamp(0, max_start as i32) as usize;
+            *scroll_rows = -(start as i32);
+            let mut rows: Vec<TableRow> = ordered[start..start + take]
+                .iter()
+                .enumerate()
+                .map(|(k, c)| build_at(c, start + k))
                 .collect();
             if !grow {
                 pad_standings_to(&mut rows, target.max(1));
@@ -810,6 +1086,22 @@ pub fn build_standings(
         }
     };
 
+    let protect_prefix = if pin_podium {
+        out.iter()
+            .position(|r| !r.empty && r.position > 3)
+            .unwrap_or(out.len())
+            .min(3)
+    } else {
+        0
+    };
+    ensure_seated_standings(
+        &mut out,
+        &ordered,
+        seated_car_idx,
+        protect_prefix,
+        &build_at,
+    );
+
     for row in &mut out {
         row.apply_driver_group(groups);
     }
@@ -817,26 +1109,127 @@ pub fn build_standings(
 }
 
 /// Field used for shared standings ranks (same filter as [`build_standings`]).
+/// Nameless car with no race position and no track presence (not a real entry).
+fn is_true_empty_entry(c: &CarRow) -> bool {
+    c.name.is_empty() && c.position <= 0 && !c.on_track
+}
+
 fn standings_field_cars(
     cars: &[CarRow],
-    camera_car_idx: Option<i32>,
+    _camera_car_idx: Option<i32>,
     seated_car_idx: Option<i32>,
 ) -> Vec<&CarRow> {
-    let spectating = matches!(
-        (camera_car_idx, seated_car_idx),
-        (Some(cam), Some(seat)) if cam != seat
-    );
     cars.iter()
         .filter(|c| {
             if c.is_pace_car {
                 return false;
             }
-            if spectating && Some(c.car_idx) == seated_car_idx && c.is_spectator_ghost() {
+            // Drop only a seated ghost that was never in the field. A classified
+            // or named car stays visible while you watch someone else.
+            if Some(c.car_idx) == seated_car_idx && is_true_empty_entry(c) {
                 return false;
             }
             true
         })
         .collect()
+}
+
+/// Slide the cars under a pinned podium. `scroll_rows` is positive toward P1.
+fn slide_context_window(
+    ranked: &[usize],
+    podium: &HashSet<usize>,
+    picked: &mut Vec<usize>,
+    scroll_rows: &mut i32,
+) {
+    let candidates: Vec<usize> = ranked
+        .iter()
+        .copied()
+        .filter(|i| !podium.contains(i))
+        .collect();
+    let take = picked.len().min(candidates.len());
+    if take == 0 {
+        *scroll_rows = 0;
+        return;
+    }
+    let base = picked
+        .iter()
+        .filter_map(|idx| candidates.iter().position(|c| c == idx))
+        .min()
+        .unwrap_or(0)
+        .min(candidates.len().saturating_sub(take));
+    let max_start = candidates.len().saturating_sub(take);
+    let start = (base as i32 - *scroll_rows).clamp(0, max_start as i32) as usize;
+    *scroll_rows = base as i32 - start as i32;
+    if start != base {
+        *picked = candidates[start..start + take].to_vec();
+    }
+}
+
+/// Keep the seated car in the visible standings window without growing it
+/// when another row can be replaced. Pinned podium rows stay put.
+fn ensure_seated_standings(
+    out: &mut Vec<TableRow>,
+    ordered: &[&CarRow],
+    seated_car_idx: Option<i32>,
+    protect_prefix: usize,
+    build_at: &impl Fn(&CarRow, usize) -> TableRow,
+) {
+    let Some(seat) = seated_car_idx else {
+        return;
+    };
+    let Some(seat_ord) = ordered.iter().position(|c| c.car_idx == seat) else {
+        return;
+    };
+    if is_true_empty_entry(ordered[seat_ord]) {
+        return;
+    }
+    let seat_key = seat.to_string();
+    if out.iter().any(|r| !r.empty && r.key == seat_key) {
+        return;
+    }
+    let focus_ord = ordered.iter().position(|c| c.is_player);
+    let focus_key = focus_ord.map(|i| ordered[i].car_idx.to_string());
+    let dist = |key: &str| -> usize {
+        ordered
+            .iter()
+            .position(|c| c.car_idx.to_string() == key)
+            .map(|o| o.abs_diff(focus_ord.unwrap_or(seat_ord)))
+            .unwrap_or(0)
+    };
+    let context_exists = out
+        .iter()
+        .enumerate()
+        .any(|(i, r)| i >= protect_prefix && !r.empty && Some(&r.key) != focus_key.as_ref());
+    let victim = if let Some(i) = out.iter().rposition(|r| r.empty) {
+        Some(i)
+    } else {
+        let mut best: Option<(usize, usize)> = None;
+        for (i, row) in out.iter().enumerate() {
+            if row.empty {
+                continue;
+            }
+            if context_exists && i < protect_prefix {
+                continue;
+            }
+            if Some(&row.key) == focus_key.as_ref() {
+                continue;
+            }
+            let d = dist(&row.key);
+            if best.map(|(_, bd)| d >= bd).unwrap_or(true) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| i)
+    };
+    let row = build_at(ordered[seat_ord], seat_ord);
+    if let Some(i) = victim {
+        out.remove(i);
+    }
+    let insert_at = out
+        .iter()
+        .position(|r| !r.empty && r.position > row.position)
+        .unwrap_or_else(|| out.iter().position(|r| r.empty).unwrap_or(out.len()));
+    out.insert(insert_at, row);
 }
 
 /// Single standings order for the whole overlay (race sticky / practice best-lap).
@@ -1204,6 +1597,8 @@ pub fn finalize_frame(
     frame: &mut TelemetryFrame,
     cfg: &OverlayConfig,
     rel_sticky: &mut RelativeOrderHysteresis,
+    standings_scroll: &mut i32,
+    relative_scroll: &mut i32,
 ) {
     let needs = cfg.telem_needs();
     let need_tables = needs.relative || needs.standings || needs.pit_advisor;
@@ -1360,7 +1755,7 @@ pub fn finalize_frame(
         }
 
         let mut rel = if needs.relative || needs.pit_advisor {
-            let mut rel = build_relative(
+            let mut rel = build_relative_window(
                 &focused_cars,
                 cfg,
                 frame.lap_est_time,
@@ -1369,6 +1764,8 @@ pub fn finalize_frame(
                 frame.session_type.as_deref(),
                 &app,
                 &groups,
+                seated_car_idx,
+                relative_scroll,
             );
             if needs.relative
                 && needs.fuel
@@ -1382,7 +1779,7 @@ pub fn finalize_frame(
             Vec::new()
         };
         let mut std = if needs.standings {
-            build_standings(
+            build_standings_window(
                 &focused_cars,
                 cfg,
                 &app,
@@ -1391,6 +1788,7 @@ pub fn finalize_frame(
                 frame.camera_car_idx,
                 seated_car_idx,
                 None,
+                standings_scroll,
             )
         } else {
             Vec::new()
@@ -2387,6 +2785,89 @@ mod tests {
     }
 
     #[test]
+    fn relative_keeps_inactive_seated_car_while_spectating() {
+        let mut cars = Vec::new();
+        for i in 0..5 {
+            cars.push(CarRow {
+                car_idx: i,
+                position: i + 1,
+                name: format!("D{i}"),
+                lap_dist_pct: 0.40 + i as f32 * 0.02,
+                is_player: i == 2,
+                on_track: true,
+                ..Default::default()
+            });
+        }
+        cars.push(CarRow {
+            car_idx: 9,
+            position: 12,
+            name: "Me".into(),
+            inactive: true,
+            lap_dist_pct: -1.0,
+            ..Default::default()
+        });
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["relative"]["rows_ahead"] = serde_json::json!(1.0);
+        cfg.cfg["relative"]["rows_behind"] = serde_json::json!(1.0);
+        let rows = build_relative_window(
+            &cars,
+            &cfg,
+            90.0,
+            None,
+            4,
+            Some("Race"),
+            &serde_json::json!({}),
+            &serde_json::json!([]),
+            Some(9),
+            &mut 0,
+        );
+        let me = rows.iter().find(|r| r.name == "Me").expect("seated row");
+        assert!(!me.is_player);
+        assert!(me.inactive);
+        assert_eq!(me.gap_text, "--");
+        assert!(rows.iter().any(|r| r.is_player && r.name == "D2"));
+    }
+
+    #[test]
+    fn relative_scroll_moves_toward_cars_ahead() {
+        let mut cars = Vec::new();
+        for i in 0..10 {
+            cars.push(CarRow {
+                car_idx: i,
+                position: i + 1,
+                name: format!("D{i}"),
+                lap_dist_pct: 0.20 + i as f32 * 0.05,
+                is_player: i == 5,
+                on_track: true,
+                ..Default::default()
+            });
+        }
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["relative"]["rows_ahead"] = serde_json::json!(2.0);
+        cfg.cfg["relative"]["rows_behind"] = serde_json::json!(2.0);
+        let mut scroll = 1;
+        let rows = build_relative_window(
+            &cars,
+            &cfg,
+            90.0,
+            None,
+            4,
+            Some("Race"),
+            &serde_json::json!({}),
+            &serde_json::json!([]),
+            Some(5),
+            &mut scroll,
+        );
+        let live: Vec<_> = rows
+            .iter()
+            .filter(|r| !r.empty)
+            .map(|r| r.key.as_str())
+            .collect();
+        assert_eq!(live, vec!["8", "7", "6", "5", "4"]);
+        assert_eq!(scroll, 1);
+    }
+
+    #[test]
     fn standings_keeps_official_order_while_player_in_pits() {
         // In pits, LapDistPct can look like Relative track order. Standings must
         // freeze the committed slot (P3 here), not reshuffle by pit-lane %.
@@ -3011,7 +3492,7 @@ mod tests {
     }
 
     #[test]
-    fn standings_hides_spectator_seated_car() {
+    fn standings_keeps_inactive_seated_car_while_spectating() {
         let cars = vec![
             CarRow {
                 car_idx: 1,
@@ -3033,7 +3514,7 @@ mod tests {
             CarRow {
                 car_idx: 99,
                 position: 17,
-                name: "SpectatorGhost".into(),
+                name: "Me".into(),
                 car_number: "12".into(),
                 inactive: true,
                 lap_dist_pct: -1.0,
@@ -3054,11 +3535,208 @@ mod tests {
         );
         let live: Vec<_> = rows.iter().filter(|r| !r.empty).collect();
         assert!(
-            live.iter().all(|r| r.name != "SpectatorGhost"),
-            "spectating must not list the seated player's ghost"
+            live.iter().any(|r| r.name == "Me" && !r.is_player),
+            "seated car stays listed while the camera car is the focus"
         );
-        assert_eq!(live[0].name, "Leader");
-        assert_eq!(live.len(), 2);
+        assert!(live.iter().any(|r| r.name == "CameraTarget" && r.is_player));
+        assert_eq!(live.len(), 3);
+    }
+
+    #[test]
+    fn standings_omits_nameless_empty_seated_entry() {
+        let cars = vec![
+            CarRow {
+                car_idx: 2,
+                position: 1,
+                name: "CameraTarget".into(),
+                on_track: true,
+                is_player: true,
+                ..Default::default()
+            },
+            CarRow {
+                car_idx: 99,
+                position: 0,
+                name: String::new(),
+                inactive: true,
+                lap_dist_pct: -1.0,
+                ..Default::default()
+            },
+        ];
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["standings"]["rows"] = serde_json::json!(12.0);
+        let rows = build_standings(
+            &cars,
+            &cfg,
+            &serde_json::json!({}),
+            &serde_json::json!([]),
+            Some("Race"),
+            Some(2),
+            Some(99),
+            None,
+        );
+        assert!(rows.iter().all(|r| r.key != "99"));
+    }
+
+    #[test]
+    fn standings_pins_seated_car_outside_focus_window() {
+        let mut cars = Vec::new();
+        for i in 0..12 {
+            cars.push(CarRow {
+                car_idx: i,
+                position: i + 1,
+                name: format!("D{i}"),
+                on_track: true,
+                is_player: i == 0,
+                ..Default::default()
+            });
+        }
+        cars.push(CarRow {
+            car_idx: 40,
+            position: 20,
+            name: "Me".into(),
+            inactive: true,
+            lap_dist_pct: -1.0,
+            ..Default::default()
+        });
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["standings"]["rows"] = serde_json::json!(5.0);
+        cfg.cfg["standings"]["rows_ahead"] = serde_json::json!(2.0);
+        cfg.cfg["standings"]["grow"] = serde_json::json!(true);
+        cfg.cfg["standings"]["center_on_player"] = serde_json::json!(true);
+        let rows = build_standings_window(
+            &cars,
+            &cfg,
+            &serde_json::json!({}),
+            &serde_json::json!([]),
+            Some("Race"),
+            Some(0),
+            Some(40),
+            None,
+            &mut 0,
+        );
+        let live: Vec<_> = rows.iter().filter(|r| !r.empty).collect();
+        assert_eq!(live.len(), 5, "pin replaces a row instead of growing");
+        assert!(live.iter().any(|r| r.name == "Me" && !r.is_player));
+        assert!(live.iter().any(|r| r.is_player && r.name == "D0"));
+    }
+
+    #[test]
+    fn standings_scroll_moves_toward_the_front() {
+        let mut cars = Vec::new();
+        for i in 0..12 {
+            cars.push(CarRow {
+                car_idx: i,
+                position: i + 1,
+                name: format!("D{i}"),
+                on_track: true,
+                is_player: i == 6,
+                ..Default::default()
+            });
+        }
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["standings"]["rows"] = serde_json::json!(5.0);
+        cfg.cfg["standings"]["rows_ahead"] = serde_json::json!(2.0);
+        cfg.cfg["standings"]["grow"] = serde_json::json!(true);
+        cfg.cfg["standings"]["center_on_player"] = serde_json::json!(true);
+        let app = serde_json::json!({});
+        let groups = serde_json::json!([]);
+        let base = build_standings_window(
+            &cars,
+            &cfg,
+            &app,
+            &groups,
+            Some("Race"),
+            None,
+            Some(6),
+            None,
+            &mut 0,
+        );
+        let mut scroll = 2;
+        let shifted = build_standings_window(
+            &cars,
+            &cfg,
+            &app,
+            &groups,
+            Some("Race"),
+            None,
+            Some(6),
+            None,
+            &mut scroll,
+        );
+        let base_pos: Vec<_> = base.iter().map(|r| r.position).collect();
+        let shift_pos: Vec<_> = shifted.iter().map(|r| r.position).collect();
+        assert_eq!(base_pos, vec![5, 6, 7, 8, 9]);
+        assert_eq!(shift_pos, vec![3, 4, 5, 6, 7]);
+        assert_eq!(scroll, 2);
+
+        let mut clamped = 100;
+        let top = build_standings_window(
+            &cars,
+            &cfg,
+            &app,
+            &groups,
+            Some("Race"),
+            None,
+            Some(6),
+            None,
+            &mut clamped,
+        );
+        // Scrolling off your own row pins you back in place of the farthest car.
+        assert_eq!(
+            top.iter().map(|r| r.position).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5, 7]
+        );
+        assert_eq!(clamped, 4);
+        let again = build_standings_window(
+            &cars,
+            &cfg,
+            &app,
+            &groups,
+            Some("Race"),
+            None,
+            Some(6),
+            None,
+            &mut clamped,
+        );
+        assert_eq!(
+            again.iter().map(|r| r.position).collect::<Vec<_>>(),
+            top.iter().map(|r| r.position).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn standings_pin_podium_scrolls_context_only() {
+        let mut cars = Vec::new();
+        for i in 0..8 {
+            cars.push(CarRow {
+                car_idx: i,
+                position: i + 1,
+                name: format!("D{i}"),
+                on_track: true,
+                is_player: i == 0,
+                ..Default::default()
+            });
+        }
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["standings"]["rows"] = serde_json::json!(6.0);
+        cfg.cfg["standings"]["rows_ahead"] = serde_json::json!(4.0);
+        cfg.cfg["standings"]["pin_podium"] = serde_json::json!(true);
+        cfg.cfg["standings"]["center_on_player"] = serde_json::json!(true);
+        cfg.cfg["standings"]["grow"] = serde_json::json!(true);
+        let mut scroll = -1;
+        let rows = build_standings_window(
+            &cars,
+            &cfg,
+            &serde_json::json!({}),
+            &serde_json::json!([]),
+            Some("Race"),
+            None,
+            Some(0),
+            None,
+            &mut scroll,
+        );
+        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["D0", "D1", "D2", "D4", "D5", "D6"]);
     }
 
     #[test]
@@ -3576,6 +4254,103 @@ mod tests {
     }
 
     #[test]
+    fn lap_tints_hold_across_start_finish() {
+        // Between the two stripe crossings CarIdxLap is off by one. Race
+        // distance must keep the same blue/red the cars had before the line.
+
+        // Lapped traffic just crossed; you have not. Integer diff is 0.
+        // ~4.5s ahead on a 90s lap → still blue.
+        let mut blue = vec![
+            CarRow {
+                car_idx: 0,
+                is_player: true,
+                lap: 10,
+                lap_dist_pct: 0.97,
+                on_track: true,
+                ..Default::default()
+            },
+            CarRow {
+                car_idx: 1,
+                lap: 10,
+                lap_dist_pct: 0.02,
+                on_track: true,
+                ..Default::default()
+            },
+        ];
+        apply_lap_tints(&mut blue, 90.0, Some("Race"), None);
+        assert!(
+            blue[1].lapping && !blue[1].lap_ahead,
+            "blue holds after they cross and before you do"
+        );
+
+        let mut red = vec![
+            CarRow {
+                car_idx: 0,
+                is_player: true,
+                lap: 11,
+                lap_dist_pct: 0.02,
+                on_track: true,
+                ..Default::default()
+            },
+            CarRow {
+                car_idx: 1,
+                lap: 11,
+                lap_dist_pct: 0.96,
+                on_track: true,
+                ..Default::default()
+            },
+        ];
+        apply_lap_tints(&mut red, 90.0, Some("Race"), None);
+        assert!(
+            red[1].lapping && red[1].lap_ahead,
+            "red holds after you cross and before they do"
+        );
+
+        let mut two = vec![
+            CarRow {
+                car_idx: 0,
+                is_player: true,
+                lap: 10,
+                lap_dist_pct: 0.80,
+                on_track: true,
+                ..Default::default()
+            },
+            CarRow {
+                car_idx: 1,
+                lap: 9,
+                lap_dist_pct: 0.05,
+                on_track: true,
+                ..Default::default()
+            },
+        ];
+        apply_lap_tints(&mut two, 90.0, Some("Race"), None);
+        assert!(
+            two[1].lapping && !two[1].lap_ahead,
+            "two-lap blue holds through the stripe gap"
+        );
+
+        let mut half = vec![
+            CarRow {
+                car_idx: 0,
+                is_player: true,
+                lap: 10,
+                lap_dist_pct: 0.10,
+                on_track: true,
+                ..Default::default()
+            },
+            CarRow {
+                car_idx: 1,
+                lap: 11,
+                lap_dist_pct: 0.60,
+                on_track: true,
+                ..Default::default()
+            },
+        ];
+        apply_lap_tints(&mut half, 90.0, Some("Race"), None);
+        assert!(!half[1].lapping, "exactly half a lap away stays untinted");
+    }
+
+    #[test]
     fn lap_tints_skip_inactive_and_work_off_track() {
         let mut cars = vec![
             CarRow {
@@ -3644,7 +4419,7 @@ mod tests {
         };
         let cfg = OverlayConfig::default();
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
         assert_eq!(session_best_car_idx(&frame.cars), Some(1));
         assert!(
             frame
@@ -3828,7 +4603,7 @@ mod tests {
         let mut cfg = OverlayConfig::default();
         cfg.cfg["standings"]["rows"] = serde_json::json!(12.0);
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
         assert_eq!(
             frame.position, 10,
             "dash POS should follow practice best-lap order, got {}",
@@ -3847,8 +4622,8 @@ mod tests {
     #[test]
     fn race_dash_position_matches_live_standings_pass() {
         // Official still P5; on-track progress already passed P4 — Standings
-        // would show P4. Dash must follow that, not raw PlayerCarPosition (5),
-        // even when the visible standings window is only P1–P2.
+        // would show P4. Dash must follow that, not raw PlayerCarPosition (5).
+        // The short P1 window still keeps the seated car on screen.
         let mut frame = TelemetryFrame {
             session_type: Some("Race".into()),
             position: 5,
@@ -3879,15 +4654,15 @@ mod tests {
         cfg.cfg["standings"]["rows"] = serde_json::json!(2.0);
         cfg.cfg["standings"]["grow"] = serde_json::json!(false);
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
         assert_eq!(
             frame.position, 4,
             "dash POS should follow live standings pass, got {}",
             frame.position
         );
         assert!(
-            !frame.standings_cars.iter().any(|r| r.is_player && !r.empty),
-            "test setup: player must be outside the visible standings window"
+            frame.standings_cars.iter().any(|r| r.is_player && !r.empty),
+            "the seated car stays in the standings window"
         );
         let player_car = frame.cars.iter().find(|c| c.is_player).unwrap();
         assert_eq!(player_car.position, frame.position);
@@ -3935,7 +4710,7 @@ mod tests {
         cfg.cfg["standings"]["rows"] = serde_json::json!(8.0);
         cfg.cfg["standings"]["grow"] = serde_json::json!(true);
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
 
         let by_idx: std::collections::HashMap<i32, i32> =
             frame.cars.iter().map(|c| (c.car_idx, c.position)).collect();
@@ -4009,7 +4784,7 @@ mod tests {
             frame.track_temp = None;
         }
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
 
         assert_eq!(
             frame.air_temp,
@@ -4057,7 +4832,7 @@ mod tests {
             ..Default::default()
         };
         let mut sticky = RelativeOrderHysteresis::default();
-        finalize_frame(&mut frame, &cfg, &mut sticky);
+        finalize_frame(&mut frame, &cfg, &mut sticky, &mut 0, &mut 0);
         assert!(
             frame.relative_cars.iter().any(|r| r.is_player && !r.empty),
             "relative must still populate when fuel calc is off"

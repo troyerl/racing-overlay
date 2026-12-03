@@ -250,6 +250,61 @@ fn standings_scroll(
     fi.saturating_sub(want_ahead) as f32
 }
 
+/// Car number under a Standings click, using the same header, row height,
+/// footer, and paint scroll as [`paint_table`]. Header, footer, and empty
+/// pads return `None`.
+pub fn standings_car_number_at(
+    cfg: &OverlayConfig,
+    rows: &[TableRow],
+    panel_h: f32,
+    local_y: f32,
+) -> Option<i16> {
+    if panel_h <= 0.0 {
+        return None;
+    }
+    let tokens = DesignTokens::for_section(cfg, "standings", panel_h);
+    let show_footer = cfg.bool_key("standings", "show_footer", true);
+    let header_h = tokens.header_h;
+    let body_bottom = if show_footer {
+        panel_h - tokens.footer_h
+    } else {
+        panel_h - tokens.pad * 0.5
+    };
+    if local_y < header_h || local_y >= body_bottom {
+        return None;
+    }
+    let rh = tokens.row_height;
+    if rh <= 0.0 {
+        return None;
+    }
+    let visible_slots = ((body_bottom - header_h) / rh).floor().max(1.0) as usize;
+    let scroll = standings_scroll(cfg, "standings", rows, visible_slots);
+    let idx = ((local_y - header_h) / rh + scroll).floor();
+    if idx < 0.0 {
+        return None;
+    }
+    let row = rows.get(idx as usize)?;
+    if row.empty {
+        return None;
+    }
+    broadcast_car_number(&row.car_number)
+}
+
+/// Leading integer of an iRacing car number (`"007"` → 7). Zero and blanks are skipped.
+fn broadcast_car_number(raw: &str) -> Option<i16> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let n = digits.parse::<i16>().ok()?;
+    if n > 0 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
 fn column_order(cfg: &OverlayConfig, section: &str) -> Vec<String> {
     if let Some(arr) = cfg
         .section(section)
@@ -1281,4 +1336,62 @@ pub fn standings_content_size(cfg: &OverlayConfig, row_count: usize) -> (i32, i3
     let h = tokens.header_h + n * tokens.row_height + bottom;
     let (_, _, w, _) = crate::config::default_geom("standings");
     (w, h.ceil().max(32.0) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn car(num: &str, player: bool) -> TableRow {
+        TableRow {
+            key: format!("c{num}"),
+            car_number: num.to_string(),
+            empty: false,
+            is_player: player,
+            ..TableRow::default()
+        }
+    }
+
+    #[test]
+    fn click_maps_to_the_painted_row() {
+        let cfg = OverlayConfig::default();
+        let panel_h = 420.0;
+        let tokens = DesignTokens::for_section(&cfg, "standings", panel_h);
+        let mut pad = car("", false);
+        pad.empty = true;
+        let rows = vec![car("11", false), car("007", true), pad];
+
+        let row0 = tokens.header_h + tokens.row_height * 0.5;
+        let row1 = tokens.header_h + tokens.row_height * 1.5;
+        let row_pad = tokens.header_h + tokens.row_height * 2.5;
+        assert_eq!(
+            standings_car_number_at(&cfg, &rows, panel_h, row0),
+            Some(11)
+        );
+        assert_eq!(standings_car_number_at(&cfg, &rows, panel_h, row1), Some(7));
+        assert_eq!(standings_car_number_at(&cfg, &rows, panel_h, row_pad), None);
+        assert_eq!(standings_car_number_at(&cfg, &rows, panel_h, 0.0), None);
+        assert_eq!(
+            standings_car_number_at(&cfg, &rows, panel_h, panel_h - 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn click_follows_the_paint_scroll() {
+        let cfg = OverlayConfig::default();
+        let panel_h = 180.0;
+        let tokens = DesignTokens::for_section(&cfg, "standings", panel_h);
+        let rows: Vec<TableRow> = (1..=12).map(|n| car(&n.to_string(), n == 9)).collect();
+        let body_h = panel_h - tokens.header_h - tokens.footer_h;
+        let visible = (body_h / tokens.row_height).floor().max(1.0) as usize;
+        let scroll = standings_scroll(&cfg, "standings", &rows, visible);
+        assert!(scroll > 0.0);
+        let idx = scroll.floor() as usize;
+        let expect: i16 = rows[idx].car_number.parse().unwrap();
+        assert_eq!(
+            standings_car_number_at(&cfg, &rows, panel_h, tokens.header_h + 1.0),
+            Some(expect)
+        );
+    }
 }

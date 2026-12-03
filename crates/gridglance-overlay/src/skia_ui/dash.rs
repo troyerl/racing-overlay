@@ -1090,6 +1090,41 @@ fn selected_inputs(
     out
 }
 
+fn pct_text(val: f32) -> String {
+    format!("{:.0}", val.clamp(0.0, 1.0) * 100.0)
+}
+
+fn ring_pen(ring_d: f32, n: usize) -> f32 {
+    ring_d
+        * if n <= 1 {
+            0.11
+        } else if n == 2 {
+            0.075
+        } else {
+            0.055
+        }
+}
+
+/// Gear em size. `with_pct` shrinks the digit so a percent row fits under it.
+fn ring_gear_px(ring_d: f32, n: usize, with_pct: bool) -> f32 {
+    ring_d
+        * if with_pct {
+            if n <= 1 {
+                0.36
+            } else if n == 2 {
+                0.28
+            } else {
+                0.20
+            }
+        } else if n <= 1 {
+            0.50
+        } else if n == 2 {
+            0.40
+        } else {
+            0.32
+        }
+}
+
 fn pedal_color(cfg: &OverlayConfig, colkey: &str, abs_on: bool) -> Rgba {
     if abs_on {
         return section_color(cfg, SECTION, "abs", "#ffd23a");
@@ -1127,23 +1162,12 @@ fn draw_ring(
 
     let inputs = selected_inputs(cfg, f, thr, brk, clt);
     let n = inputs.len();
-    let gear_px = if n <= 1 {
-        ring_d * 0.50
-    } else if n == 2 {
-        ring_d * 0.40
-    } else {
-        ring_d * 0.32
-    } * text_scale;
+    let show_pct = n > 0 && cfg.bool_key(SECTION, "show_input_pct", true);
+    let mut gear_px = ring_gear_px(ring_d, n, false) * text_scale;
+    let mut gear_y = cy;
 
     if n > 0 {
-        let pen_w = ring_d
-            * (if n == 1 {
-                0.11
-            } else if n == 2 {
-                0.075
-            } else {
-                0.055
-            });
+        let pen_w = ring_pen(ring_d, n);
         let gap = pen_w * 0.55;
         let r_out = ring_d * 0.5 - pen_w * 0.5 - ring_d * 0.015;
         for (i, (val, colkey, abs_on)) in inputs.iter().enumerate() {
@@ -1153,14 +1177,72 @@ fn draw_ring(
         }
     }
 
+    let pct_labels: Vec<String> = inputs.iter().map(|(val, _, _)| pct_text(*val)).collect();
+    let mut pct_font = 0.0;
+    let mut pct_y = cy;
+    let mut pct_gap_x = 0.0;
+    let mut pct_widths: Vec<f32> = Vec::new();
+    if show_pct {
+        gear_px = ring_gear_px(ring_d, n, true) * text_scale;
+        let pen_w = ring_pen(ring_d, n);
+        let pitch = pen_w * 1.55;
+        let r_out = ring_d * 0.5 - pen_w * 0.5 - ring_d * 0.015;
+        let inner = r_out - (n as f32 - 1.0) * pitch - pen_w * 0.5;
+        let chord = inner * 2.0 * 0.9;
+        let mut font = ring_d * 0.085 * text_scale;
+        let min_font = (11.0 * text_scale).max(8.0);
+        for _ in 0..8 {
+            pct_gap_x = font * 0.55;
+            pct_widths = pct_labels
+                .iter()
+                .map(|t| text_w(c, font, true, t))
+                .collect();
+            let total = pct_widths.iter().sum::<f32>() + pct_gap_x * (n as f32 - 1.0).max(0.0);
+            if total <= chord || font <= min_font {
+                break;
+            }
+            font *= 0.9;
+        }
+        pct_font = font;
+        let mut gear_h = gear_px * 0.72;
+        let pct_h = font * 0.85;
+        let gap_y = (font * 0.4).max(4.0);
+        let limit = inner * 2.0 * 0.92;
+        if gear_h + gap_y + pct_h > limit {
+            gear_px = ((limit - gap_y - pct_h) / 0.72).max(22.0);
+            gear_h = gear_px * 0.72;
+        }
+        gear_y = cy - (gap_y + pct_h) * 0.5;
+        pct_y = gear_y + gear_h * 0.5 + gap_y + pct_h * 0.5;
+    }
+
     gear_label(
         c,
         cx,
-        cy,
+        gear_y,
         &gear_str(f.gear),
         gear_px,
         section_color(cfg, SECTION, "gear", "#ffffff"),
     );
+
+    if show_pct {
+        let row = pct_widths.iter().sum::<f32>() + pct_gap_x * (n as f32 - 1.0).max(0.0);
+        let mut x = cx - row * 0.5;
+        for (i, (_, colkey, abs_on)) in inputs.iter().enumerate() {
+            let w = pct_widths[i];
+            label(
+                c,
+                x + w * 0.5,
+                pct_y,
+                &pct_labels[i],
+                pct_font,
+                pedal_color(cfg, colkey, *abs_on),
+                true,
+                TextAlign::Center,
+            );
+            x += w + pct_gap_x;
+        }
+    }
 }
 
 fn draw_ring_arc(
@@ -1251,6 +1333,10 @@ fn draw_pedals(
     let gap = bar_w * 0.6;
     let x0 = cx - area_w * 0.5;
     let rad = bar_w * 0.30;
+    let show_pct = cfg.bool_key(SECTION, "show_input_pct", true);
+    let pct_font = (ring_d * 0.08 * text_scale)
+        .min((bar_w * 0.72).max(11.0 * text_scale))
+        .max(8.0);
     for (i, (val, ckey, abs_on)) in bars.iter().enumerate() {
         let x = x0 + i as f32 * (bar_w + gap);
         c.fill_rect(
@@ -1258,12 +1344,22 @@ fn draw_pedals(
             section_color(cfg, SECTION, "pedal_track", "#333a42"),
             rad,
         );
-        let fh = area_h * val.clamp(0.0, 1.0);
+        let clamped = val.clamp(0.0, 1.0);
+        let fh = area_h * clamped;
+        let col = pedal_color(cfg, ckey, *abs_on);
         if fh > 0.5 {
-            c.fill_rect(
-                Rect::from_xywh(x, bottom - fh, bar_w, fh),
-                pedal_color(cfg, ckey, *abs_on),
-                rad,
+            c.fill_rect(Rect::from_xywh(x, bottom - fh, bar_w, fh), col, rad);
+        }
+        if show_pct {
+            label(
+                c,
+                x + bar_w * 0.5,
+                bottom + pct_font * 0.85,
+                &pct_text(clamped),
+                pct_font,
+                col,
+                true,
+                TextAlign::Center,
             );
         }
     }

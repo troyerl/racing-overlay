@@ -5,6 +5,17 @@ release workflow reads the **topmost** `## <version>` section below: that versio
 becomes the git tag / installer version, and the bullet points become the GitHub
 Release notes. To cut a release, add a new section to the top and push.
 
+## 2.0.5 - 2026-12-03
+
+- **Dash pedal percent.** The dash center shows throttle, brake, and clutch as 0–100. Turn it off under Dash → Center medallion → Input %.
+- **Click a standings row.** Click a car in Standings to watch it. The current camera angle stays put. Clicks while you are driving are ignored by the sim, and the other widgets stay click-through.
+
+## 2.0.4 - 2026-12-03
+
+- **Your row while spectating.** Standings and Relative keep your car on screen when the camera is on someone else. The watched car stays the highlighted row.
+- **Mouse wheel.** Scroll Standings and Relative with the wheel while the cursor is over them. Wheel up moves toward the front of the field.
+- **Lapper row colors.** Blue and red rows stay painted across the start/finish line instead of clearing until you cross.
+
 ## 2.0.3 - 2026-11-16
 
 - **LAN connect name.** Settings → LAN telemetry shows this PC’s stable

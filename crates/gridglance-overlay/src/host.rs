@@ -196,6 +196,10 @@ pub struct OverlayApp {
     rel_order: RelativeOrderHysteresis,
     /// Last Relative/Standings focus car (player or spectated) — reset sticky on change.
     last_table_focus: Option<i32>,
+    /// Mouse-wheel offset for Standings, in rows. Positive moves toward P1.
+    standings_scroll_rows: i32,
+    /// Mouse-wheel offset for Relative, in rows. Positive moves toward cars ahead.
+    relative_scroll_rows: i32,
     /// Previous update() duration (ms) — defer sibling paints when heavy.
     last_frame_ms: f64,
     /// Last radio speaker + mono deadline — latched on telem so short TX is not
@@ -301,6 +305,8 @@ impl OverlayApp {
             perf_last_map_paint_secs: 0.0,
             rel_order: RelativeOrderHysteresis::default(),
             last_table_focus: None,
+            standings_scroll_rows: 0,
+            relative_scroll_rows: 0,
             last_frame_ms: 0.0,
             radio_hold: None,
             last_panel_style: HashMap::new(),
@@ -923,14 +929,26 @@ impl OverlayApp {
             if table_focus != self.last_table_focus {
                 self.rel_order = RelativeOrderHysteresis::default();
                 self.last_table_focus = table_focus;
+                self.standings_scroll_rows = 0;
+                self.relative_scroll_rows = 0;
             }
         }
+
+        let (standings_notches, relative_notches) = crate::skia_ui::take_table_wheel_rows();
+        self.standings_scroll_rows += standings_notches;
+        self.relative_scroll_rows += relative_notches;
 
         if needs.sys {
             self.sysstats.sample_into(&mut frame);
         }
 
-        finalize_frame(&mut frame, cfg.as_ref(), &mut self.rel_order);
+        finalize_frame(
+            &mut frame,
+            cfg.as_ref(),
+            &mut self.rel_order,
+            &mut self.standings_scroll_rows,
+            &mut self.relative_scroll_rows,
+        );
         if needs.pit_stops {
             self.pit_stops.apply_frame(&mut frame, cfg.as_ref());
         }
@@ -1255,6 +1273,37 @@ impl OverlayApp {
         }
     }
 
+    /// A Standings row click switches the iRacing camera to that car. Edit mode
+    /// keeps the press for dragging the panel, and a missing session does nothing.
+    fn spectate_standings_click(&mut self) {
+        let Some(y) = crate::skia_ui::take_standings_click_y() else {
+            return;
+        };
+        let car = {
+            let st = self.state.read();
+            if st.edit_mode {
+                return;
+            }
+            let h = st
+                .layout
+                .get("standings")
+                .map(|lay| lay.h as f32)
+                .unwrap_or(0.0);
+            crate::skia_ui::standings_car_number_at(
+                st.config.as_ref(),
+                &st.frame.standings_cars,
+                h,
+                y as f32,
+            )
+        };
+        let Some(car) = car else {
+            return;
+        };
+        if let Some(ir) = self.irsdk.as_mut() {
+            ir.spectate_car(car);
+        }
+    }
+
     /// Drop present/geom caches so garage↔track (telemetry or Settings preview)
     /// cannot leave ghost layered HWNDs at the previous profile's positions.
     fn invalidate_on_profile_switch(&mut self) {
@@ -1287,6 +1336,7 @@ impl eframe::App for OverlayApp {
         self.sync_lan_telemetry();
         let telem_start = Instant::now();
         self.tick_telemetry();
+        self.spectate_standings_click();
         if self.perf {
             self.perf_acc.telem_ms += telem_start.elapsed().as_secs_f64() * 1000.0;
         }
@@ -1428,6 +1478,14 @@ impl eframe::App for OverlayApp {
                 items,
             )
         };
+
+        let table_rect = |name: &str| {
+            keys_layout
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, lay)| (lay.x, lay.y, lay.w.max(1), lay.h.max(1)))
+        };
+        crate::skia_ui::set_table_wheel_rects(table_rect("standings"), table_rect("relative"));
 
         let map_open = keys_layout.iter().any(|(k, _)| k == "map");
         let want_fast_live = map_open
@@ -2341,9 +2399,10 @@ impl eframe::App for OverlayApp {
                         }
                     }
                 }
-                if self.last_click_through.get(&key) != Some(&passthrough) {
-                    win_click::set_click_through(hwnd, passthrough);
-                    self.last_click_through.insert(key.clone(), passthrough);
+                let pass = crate::skia_ui::panel_click_through(&key, passthrough);
+                if self.last_click_through.get(&key) != Some(&pass) {
+                    win_click::set_click_through(hwnd, pass);
+                    self.last_click_through.insert(key.clone(), pass);
                 }
             }
 

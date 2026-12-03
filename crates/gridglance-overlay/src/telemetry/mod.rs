@@ -106,11 +106,6 @@ impl CarRow {
     pub fn is_live_competitor(&self) -> bool {
         !self.is_pace_car && !self.inactive && self.position > 0 && self.lap_dist_pct >= 0.0
     }
-
-    /// Seated-account ghost with no race presence (true spectator / not in field).
-    pub fn is_spectator_ghost(&self) -> bool {
-        self.inactive || self.position <= 0 || self.lap_dist_pct < 0.0
-    }
 }
 
 /// Presentation / table focus while racing or spectating.

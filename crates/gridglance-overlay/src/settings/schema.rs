@@ -248,6 +248,7 @@ pub fn setting_groups(section: &str) -> Vec<(&'static str, &'static [&'static st
                     "show_throttle",
                     "show_brake",
                     "show_clutch",
+                    "show_input_pct",
                 ],
             ),
             (
@@ -907,6 +908,7 @@ pub fn pretty_key(key: &str) -> String {
         "show_subtask_overlays" => return "Overlays".into(),
         "show_subtask_music" => return "Music".into(),
         "show_icons" => return "Icons".into(),
+        "show_input_pct" => return "Input %".into(),
         "car_label" => return "Dot number".into(),
         "grow" => return "Grow with field".into(),
         _ => {}

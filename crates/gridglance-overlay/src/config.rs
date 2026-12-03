@@ -2139,6 +2139,7 @@ fn default_cfg() -> Value {
             section.insert("show_throttle".into(), Value::Bool(true));
             section.insert("show_brake".into(), Value::Bool(true));
             section.insert("show_clutch".into(), Value::Bool(false));
+            section.insert("show_input_pct".into(), Value::Bool(true));
             section.insert("center_mode".into(), Value::String("ring".into()));
             section.insert("top_right".into(), Value::String("incidents".into()));
             section.insert("primary_left".into(), Value::String("lap_count".into()));

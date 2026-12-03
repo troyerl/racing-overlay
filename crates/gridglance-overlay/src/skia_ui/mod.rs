@@ -19,6 +19,9 @@ mod table;
 mod tokens;
 mod types;
 
+pub use hwnd::{
+    panel_click_through, set_table_wheel_rects, take_standings_click_y, take_table_wheel_rows,
+};
 pub use manager::{is_skia_panel, skia_overlay_enabled, SkiaPanelHost};
 pub use simple_panels::system_panel_content_size;
-pub use table::standings_content_size;
+pub use table::{standings_car_number_at, standings_content_size};

@@ -152,6 +152,35 @@ mod win {
             unsafe { self.tick_inner() }
         }
 
+        /// Point the current camera group and angle at `car_number`.
+        /// No live session (sim closed) does nothing. iRacing ignores this while driving.
+        pub fn spectate_car(&mut self, car_number: i16) {
+            if car_number <= 0 {
+                return;
+            }
+            unsafe { self.spectate_car_inner(car_number) }
+        }
+
+        unsafe fn spectate_car_inner(&mut self, car_number: i16) {
+            use iracing_telem::flags::{BroadcastMsg, CameraFocus};
+            if self.session.as_ref().map(|s| s.expired()).unwrap_or(true) {
+                self.session = self.client.session();
+            }
+            let Some(session) = self.session.as_ref() else {
+                return;
+            };
+            if !session.connected() {
+                return;
+            }
+            let group = read_i32(session, "CamGroupNumber").clamp(0, i16::MAX as i32) as i16;
+            let cam = read_i32(session, "CamCameraNumber").clamp(0, i16::MAX as i32) as i16;
+            let _ = session.broadcast_msg(BroadcastMsg::CamSwitchNum(
+                CameraFocus::Driver(car_number),
+                group,
+                cam,
+            ));
+        }
+
         unsafe fn tick_inner(&mut self) -> TelemetryFrame {
             while let Ok((sid, result)) = self.split_rx.try_recv() {
                 if self.cache.subsession_id == sid {
@@ -2606,4 +2635,6 @@ impl IrsdkReader {
             ..Default::default()
         }
     }
+
+    pub fn spectate_car(&mut self, _car_number: i16) {}
 }

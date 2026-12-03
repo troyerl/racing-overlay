@@ -185,7 +185,7 @@ impl SkiaPanelHost {
             if elapsed >= min_ms || !self.panels.contains_key(key) {
                 due.push((key.clone(), lay.clone(), elapsed));
             } else if let Some(p) = self.panels.get(key) {
-                hwnd::set_click_through(p.hwnd.hwnd, passthrough);
+                hwnd::set_click_through(p.hwnd.hwnd, hwnd::panel_click_through(key, passthrough));
             }
         }
         due.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
@@ -439,7 +439,7 @@ impl SkiaPanelHost {
             hwnd::set_bounds(panel.hwnd.hwnd, geom.0, geom.1, geom.2, geom.3);
             panel.last_geom = geom;
         }
-        hwnd::set_click_through(panel.hwnd.hwnd, passthrough);
+        hwnd::set_click_through(panel.hwnd.hwnd, hwnd::panel_click_through(key, passthrough));
 
         let w = geom.2;
         let h = geom.3;
