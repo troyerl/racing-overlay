@@ -44,6 +44,29 @@ const DASH_SLOTS: &[&str] = &[
     "strip_center",
     "strip_right",
 ];
+/// Dash v3 card slots and the metric each one shows by default.
+pub const DASH_V3_SLOTS: &[(&str, &str)] = &[
+    ("header_1", "lap"),
+    ("header_2", "position"),
+    ("header_3", "cautions"),
+    ("header_4", "incidents"),
+    ("header_5", "brake_bias"),
+    ("header_6", "wedge"),
+    ("center_speed", "speed"),
+    ("center_rpm", "rpm"),
+    ("fuel_1", "fuel"),
+    ("fuel_2", "est_laps"),
+    ("fuel_3", "fuel_per_lap"),
+    ("fuel_4", "refuel"),
+    ("fuel_5", "pit"),
+    ("fuel_6", "tire_sets"),
+    ("footer_1", "ahead"),
+    ("footer_2", "behind"),
+    ("footer_3", "delta"),
+    ("footer_4", "last_lap"),
+    ("footer_5", "best_lap"),
+    ("track", "track_temp"),
+];
 const TABLE_SLOT_SIDES: &[&str] = &["left", "center", "right"];
 
 fn dash_slot_default(slot: &str) -> &'static str {
@@ -58,6 +81,14 @@ fn dash_slot_default(slot: &str) -> &'static str {
         "strip_right" => "last_lap",
         _ => "",
     }
+}
+
+pub fn dash_v3_slot_default(slot: &str) -> &'static str {
+    DASH_V3_SLOTS
+        .iter()
+        .find(|(key, _)| *key == slot)
+        .map(|(_, default)| *default)
+        .unwrap_or("")
 }
 
 fn table_slot_default(section: &str, group: &str, side: &str) -> &'static str {
@@ -1320,13 +1351,17 @@ impl OverlayConfig {
     }
 
     pub fn dash_uses_any(&self, metrics: &[&str]) -> bool {
-        if !self.widget_shown("dash") {
-            return false;
-        }
-        DASH_SLOTS.iter().any(|slot| {
-            let v = self.str_key("dash", slot, dash_slot_default(slot));
-            metrics.iter().any(|m| v == *m)
-        })
+        let dash = self.widget_shown("dash")
+            && DASH_SLOTS.iter().any(|slot| {
+                let v = self.str_key("dash", slot, dash_slot_default(slot));
+                metrics.iter().any(|m| v == *m)
+            });
+        let dash_v3 = self.widget_shown("dash_v3")
+            && DASH_V3_SLOTS.iter().any(|(slot, default)| {
+                let v = self.str_key("dash_v3", slot, default);
+                metrics.iter().any(|m| v == *m)
+            });
+        dash || dash_v3
     }
 
     /// True if an enabled dash, relative, or standings slot shows `metric`.
@@ -2183,6 +2218,9 @@ fn default_cfg() -> Value {
             section.insert("text_scale".into(), json!(1.0));
             section.insert("shift_blink".into(), Value::Bool(true));
             section.insert("shift_blink_hz".into(), json!(7.0));
+            for (slot, default) in DASH_V3_SLOTS {
+                section.insert((*slot).into(), Value::String((*default).into()));
+            }
         }
         if *key == "flags" {
             section.insert("idle_text".into(), Value::String("TRACK CLEAR".into()));
@@ -3057,5 +3095,20 @@ mod tests {
         assert!(n.delta);
         assert!(n.track_temp);
         assert!(n.standings_order());
+    }
+
+    #[test]
+    fn dash_v3_air_temp_slot_requests_air_temp() {
+        let mut cfg = OverlayConfig::default();
+        hide(&mut cfg, "dash");
+        hide(&mut cfg, "standings");
+        hide(&mut cfg, "weather_panel");
+        cfg.cfg["map"]["show_wind"] = json!(false);
+        cfg.cfg["laptime_log"]["column_order"] = json!(["lap", "time", "delta"]);
+        cfg.cfg["dash_v3"]["show"] = json!(true);
+        cfg.cfg["dash_v3"]["header_1"] = json!("air_temp");
+        let n = cfg.telem_needs();
+        assert!(n.air_temp);
+        assert!(cfg.uses_metric("air_temp"));
     }
 }

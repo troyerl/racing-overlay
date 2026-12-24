@@ -5,6 +5,10 @@ release workflow reads the **topmost** `## <version>` section below: that versio
 becomes the git tag / installer version, and the bullet points become the GitHub
 Release notes. To cut a release, add a new section to the top and push.
 
+## 2.2.0 - 2026-12-24
+
+- **Dash v3 slots.** Settings → Dash v3 → Metrics & slots lets you put lap, fuel, delta, and the other readouts on different cards. The default layout is unchanged.
+
 ## 2.1.0 - 2026-12-24
 
 - **Dash v3.** New wheel-housing dash with working shift lights, flag side LEDs, and live iRacing readouts for lap, position, cautions, incidents, bias, wedge, tires, fuel, gaps, and delta. Turn it on under Driving → Dash v3. The original dash is unchanged.

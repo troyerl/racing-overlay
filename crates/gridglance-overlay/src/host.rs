@@ -1939,9 +1939,8 @@ impl eframe::App for OverlayApp {
                                                 .round()
                                                 .max(MIN_PANEL_H as f32)
                                                 as i32;
-                                            let (nw, nh) = crate::config::snap_panel_size(
-                                                &key_clone, nw, nh,
-                                            );
+                                            let (nw, nh) =
+                                                crate::config::snap_panel_size(&key_clone, nw, nh);
                                             drop(guard);
                                             {
                                                 let mut st = state.write();

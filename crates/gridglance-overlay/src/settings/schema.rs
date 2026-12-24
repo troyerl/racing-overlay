@@ -288,6 +288,31 @@ pub fn setting_groups(section: &str) -> Vec<(&'static str, &'static [&'static st
         "dash_v3" => vec![
             ("Layout", &["text_scale"]),
             ("Shift lights", &["shift_blink", "shift_blink_hz"]),
+            (
+                "Metrics & slots",
+                &[
+                    "header_1",
+                    "header_2",
+                    "header_3",
+                    "header_4",
+                    "header_5",
+                    "header_6",
+                    "center_speed",
+                    "center_rpm",
+                    "fuel_1",
+                    "fuel_2",
+                    "fuel_3",
+                    "fuel_4",
+                    "fuel_5",
+                    "fuel_6",
+                    "footer_1",
+                    "footer_2",
+                    "footer_3",
+                    "footer_4",
+                    "footer_5",
+                    "track",
+                ],
+            ),
             ("Colors", &["colors"]),
         ],
         "inputs" => vec![
@@ -920,6 +945,8 @@ pub fn pretty_key(key: &str) -> String {
         "show_icons" => return "Icons".into(),
         "show_input_pct" => return "Input %".into(),
         "dash_v3" => return "Dash v3".into(),
+        "center_speed" => return "Center speed".into(),
+        "center_rpm" => return "Center RPM".into(),
         "car_label" => return "Dot number".into(),
         "grow" => return "Grow with field".into(),
         _ => {}
@@ -1130,6 +1157,12 @@ pub fn string_choices(section: &str, key: &str) -> Option<&'static [(&'static st
             "top_left" | "top_right" | "primary_left" | "primary_right" | "stat_left"
             | "stat_right" | "strip_left" | "strip_center" | "strip_right",
         ) => Some(DASH_SLOT_CHOICES),
+        (
+            "dash_v3",
+            "header_1" | "header_2" | "header_3" | "header_4" | "header_5" | "header_6"
+            | "center_speed" | "center_rpm" | "fuel_1" | "fuel_2" | "fuel_3" | "fuel_4" | "fuel_5"
+            | "fuel_6" | "footer_1" | "footer_2" | "footer_3" | "footer_4" | "footer_5" | "track",
+        ) => Some(DASH_V3_SLOT_CHOICES),
         _ => None,
     }
 }
@@ -1157,6 +1190,37 @@ pub const DASH_SLOT_CHOICES: &[(&str, &str)] = &[
     ("license", "License / SR"),
     ("air_temp", "Air temp"),
     ("track_temp", "Track temp"),
+];
+
+pub const DASH_V3_SLOT_CHOICES: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("lap", "Lap"),
+    ("position", "Position"),
+    ("cautions", "Cautions"),
+    ("incidents", "Incidents"),
+    ("brake_bias", "Brake bias"),
+    ("wedge", "Wedge"),
+    ("speed", "Speed"),
+    ("rpm", "RPM"),
+    ("gear", "Gear"),
+    ("fuel", "Fuel"),
+    ("est_laps", "Est laps"),
+    ("fuel_per_lap", "Fuel/lap"),
+    ("refuel", "Refuel"),
+    ("pit", "Pit window"),
+    ("tire_sets", "Tire sets"),
+    ("ahead", "Ahead"),
+    ("behind", "Behind"),
+    ("delta", "Delta"),
+    ("last_lap", "Last lap"),
+    ("best_lap", "Best lap"),
+    ("cur_lap", "Current lap"),
+    ("track_temp", "Track temp"),
+    ("air_temp", "Air temp"),
+    ("laps_left", "Laps left"),
+    ("car_number", "Car number"),
+    ("irating", "iRating"),
+    ("license", "License / SR"),
 ];
 
 pub const UNITS_CHOICES: &[(&str, &str)] = &[("metric", "Metric"), ("imperial", "Imperial")];
@@ -1278,6 +1342,14 @@ pub fn help_text(section: &str, key: &str) -> Option<&'static str> {
         ("radio_tower", "show_country") => {
             Some("Show the speaker's country flag (from iRacing club region).")
         }
+        ("dash_v3", "header_1") => {
+            Some("Leftmost top card. Header 2–6 continue left to right.")
+        }
+        ("dash_v3", "fuel_1") => Some("Top-left fuel card. Fuel 2 is the card to its right."),
+        ("dash_v3", "footer_1") => Some("Leftmost bottom card. Footer 2–5 continue left to right."),
+        ("dash_v3", "center_speed") => Some("Readout above the gear."),
+        ("dash_v3", "center_rpm") => Some("Readout below the gear."),
+        ("dash_v3", "track") => Some("Readout under the tire card."),
         ("dash", "start_go_text") => Some("Title on the dash flag bar for StartGo (green light)."),
         ("dash", "start_set_text") => Some("Title on the dash flag bar for StartSet."),
         ("dash", "start_ready_text") => Some("Title on the dash flag bar for StartReady."),

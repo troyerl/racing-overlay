@@ -44,40 +44,80 @@ pub struct TireReadout {
     pub wear_frac: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotTone {
+    Default,
+    Yellow,
+    Cyan,
+    Delta,
+}
+
+#[derive(Clone, Debug)]
+pub struct SlotReadout {
+    pub metric: String,
+    pub label: String,
+    pub value: String,
+    pub unit: Option<String>,
+    pub tone: SlotTone,
+}
+
+impl SlotReadout {
+    fn none() -> Self {
+        Self {
+            metric: "none".into(),
+            label: String::new(),
+            value: String::new(),
+            unit: None,
+            tone: SlotTone::Default,
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        self.metric.is_empty() || self.metric == "none"
+    }
+
+    fn new(metric: &str, label: &str, value: impl Into<String>) -> Self {
+        Self {
+            metric: metric.into(),
+            label: label.into(),
+            value: value.into(),
+            unit: None,
+            tone: SlotTone::Default,
+        }
+    }
+
+    fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
+    fn with_tone(mut self, tone: SlotTone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DashV3Slots {
+    pub header: [SlotReadout; 6],
+    pub center_speed: SlotReadout,
+    pub center_rpm: SlotReadout,
+    pub fuel: [SlotReadout; 6],
+    pub footer: [SlotReadout; 5],
+    pub track: SlotReadout,
+}
+
 #[derive(Clone, Debug)]
 pub struct DashV3View {
-    pub lap: String,
-    pub pos: String,
-    pub cautions: String,
-    pub incidents: String,
-    pub bias: String,
-    pub wedge: String,
     pub flag_title: String,
     pub tires: [TireReadout; 4],
-    pub track: String,
     pub throttle: f32,
     pub brake: f32,
-    pub speed: String,
-    pub speed_unit: String,
     pub gear: String,
-    pub rpm: String,
-    pub fuel: String,
-    pub fuel_unit: String,
-    pub est_laps: String,
-    pub fuel_per_lap: String,
-    pub refuel: String,
-    pub pit: String,
-    pub tire_sets: String,
-    /// Whether `tire_sets` is a count that takes the "SETS" unit.
-    pub tire_unit: bool,
-    pub ahead: String,
-    pub behind: String,
-    pub delta: String,
     pub delta_faster: Option<bool>,
-    pub last: String,
-    pub best: String,
     pub shift: ShiftLights,
     pub side_led: Option<(u8, u8, u8)>,
+    pub slots: DashV3Slots,
 }
 
 pub fn kpa_to_psi(kpa: f32) -> f32 {
@@ -192,101 +232,13 @@ pub fn build_view(
     blink_hz: f32,
     time_s: f64,
 ) -> DashV3View {
-    let imperial = cfg.imperial_units();
-    let lap_total = f
-        .display_laps_total()
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| "—".into());
-    let incidents = if f.incidents_limit > 0 {
-        format!("{}/{}", f.incidents, f.incidents_limit)
-    } else {
-        format!("{}", f.incidents)
-    };
-    let (ahead, behind) = nearest_gaps(f);
-    let delta = f.delta;
-    let fuel_usage_l = f.fuel.avg.usage.or(f.fuel.ema_usage).or(f.fuel_ema_l);
-    let est_laps = f
-        .fuel
-        .avg
-        .laps
-        .or(f.fuel.laps_empty)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(f.laps_fuel);
-    let refuel_l = f.fuel.add.or(f.fuel.avg.refuel);
-    let pit = match f.fuel.window {
-        Some((a, b)) if a > 0 && b > 0 => format!("L{a}-{b}"),
-        _ => "—".into(),
-    };
-    let tire_sets = match f.tire_sets.available {
-        Some(255) => "UNL".into(),
-        Some(n) if n >= 0 => n.to_string(),
-        _ => "—".into(),
-    };
-
     DashV3View {
-        lap: format!("{} / {}", f.lap.max(0), lap_total),
-        pos: if f.position > 0 {
-            format!("P{}", f.position)
-        } else {
-            "P—".into()
-        },
-        cautions: f.cautions.to_string(),
-        incidents,
-        bias: f
-            .brake_bias
-            .map(|v| format!("{v:.1}"))
-            .unwrap_or_else(|| "—".into()),
-        wedge: f
-            .wedge
-            .map(|v| format!("{v:.1}"))
-            .unwrap_or_else(|| "—".into()),
         flag_title: flag_title(f.flag.as_deref()).into(),
-        tires: tire_readouts(cfg, f, imperial),
-        track: f
-            .track_temp
-            .map(|c| {
-                let v = cfg.conv_temp(c);
-                if imperial {
-                    format!("{v:.0}°F")
-                } else {
-                    format!("{v:.0}°C")
-                }
-            })
-            .unwrap_or_else(|| "—".into()),
+        tires: tire_readouts(cfg, f, cfg.imperial_units()),
         throttle: f.throttle.clamp(0.0, 1.0),
         brake: f.brake.clamp(0.0, 1.0),
-        speed: format!("{:.0}", cfg.conv_speed(f.speed_mps)),
-        speed_unit: if imperial { "MPH" } else { "KPH" }.into(),
         gear: gear_str(f.gear),
-        rpm: format!("{:.0}", f.rpm.max(0.0)),
-        fuel: format!("{:.1}", cfg.conv_fuel(f.fuel_l.max(0.0))),
-        fuel_unit: if imperial { "GAL" } else { "L" }.into(),
-        est_laps: if est_laps > 0.0 {
-            format!("{est_laps:.1}")
-        } else {
-            "—".into()
-        },
-        fuel_per_lap: fuel_usage_l
-            .map(|l| format!("{:.3}", cfg.conv_fuel(l)))
-            .unwrap_or_else(|| "—".into()),
-        refuel: refuel_l
-            .map(|l| format!("{:.1}", cfg.conv_fuel(l)))
-            .unwrap_or_else(|| "—".into()),
-        pit,
-        tire_sets,
-        tire_unit: matches!(f.tire_sets.available, Some(0..=254)),
-        ahead: ahead
-            .map(|g| format!("{g:+.2}"))
-            .unwrap_or_else(|| "—".into()),
-        behind: behind
-            .map(|g| format!("{g:+.2}"))
-            .unwrap_or_else(|| "—".into()),
-        delta: delta
-            .map(|d| format!("{d:+.3}"))
-            .unwrap_or_else(|| "—".into()),
-        delta_faster: delta.map(|d| d < 0.0),
-        last: fmt_lap(f.last_lap_s),
-        best: fmt_lap(f.best_lap_s),
+        delta_faster: f.delta.map(|d| d < 0.0),
         shift: shift_lights(
             f.rpm,
             f.redline,
@@ -299,6 +251,276 @@ pub fn build_view(
             blink_hz,
         ),
         side_led: flag_led_rgb(f.flag.as_deref()),
+        slots: resolve_slots(cfg, f),
+    }
+}
+
+fn slot_metric(cfg: &OverlayConfig, key: &str) -> String {
+    let default = crate::config::dash_v3_slot_default(key);
+    let value = cfg.str_key(SECTION, key, default);
+    if value.is_empty() {
+        "none".into()
+    } else {
+        value
+    }
+}
+
+fn resolve_slots(cfg: &OverlayConfig, f: &TelemetryFrame) -> DashV3Slots {
+    let slot = |key: &str| metric_readout(cfg, f, &slot_metric(cfg, key));
+    DashV3Slots {
+        header: [
+            slot("header_1"),
+            slot("header_2"),
+            slot("header_3"),
+            slot("header_4"),
+            slot("header_5"),
+            slot("header_6"),
+        ],
+        center_speed: slot("center_speed"),
+        center_rpm: slot("center_rpm"),
+        fuel: [
+            slot("fuel_1"),
+            slot("fuel_2"),
+            slot("fuel_3"),
+            slot("fuel_4"),
+            slot("fuel_5"),
+            slot("fuel_6"),
+        ],
+        footer: [
+            slot("footer_1"),
+            slot("footer_2"),
+            slot("footer_3"),
+            slot("footer_4"),
+            slot("footer_5"),
+        ],
+        track: slot("track"),
+    }
+}
+
+fn metric_readout(cfg: &OverlayConfig, f: &TelemetryFrame, metric: &str) -> SlotReadout {
+    let imperial = cfg.imperial_units();
+    match metric {
+        "none" | "" => SlotReadout::none(),
+        "lap" => {
+            let lap_total = f
+                .display_laps_total()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".into());
+            SlotReadout::new("lap", "LAP", format!("{} / {}", f.lap.max(0), lap_total))
+        }
+        "position" => SlotReadout::new(
+            "position",
+            "POS",
+            if f.position > 0 {
+                format!("P{}", f.position)
+            } else {
+                "P—".into()
+            },
+        ),
+        "cautions" => SlotReadout::new("cautions", "CAUTIONS", f.cautions.to_string())
+            .with_tone(SlotTone::Yellow),
+        "incidents" => SlotReadout::new(
+            "incidents",
+            "INC",
+            if f.incidents_limit > 0 {
+                format!("{}/{}", f.incidents, f.incidents_limit)
+            } else {
+                format!("{}", f.incidents)
+            },
+        ),
+        "brake_bias" => SlotReadout::new(
+            "brake_bias",
+            "BIAS",
+            f.brake_bias
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "wedge" => SlotReadout::new(
+            "wedge",
+            "WEDGE",
+            f.wedge
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "speed" => SlotReadout::new(
+            "speed",
+            "SPEED",
+            format!("{:.0}", cfg.conv_speed(f.speed_mps)),
+        )
+        .with_unit(if imperial { "MPH" } else { "KPH" }),
+        "rpm" => SlotReadout::new("rpm", "RPM", format!("{:.0}", f.rpm.max(0.0))),
+        "gear" => SlotReadout::new("gear", "GEAR", gear_str(f.gear)),
+        "fuel" => SlotReadout::new(
+            "fuel",
+            "FUEL",
+            format!("{:.1}", cfg.conv_fuel(f.fuel_l.max(0.0))),
+        )
+        .with_unit(if imperial { "GAL" } else { "L" })
+        .with_tone(SlotTone::Cyan),
+        "est_laps" => {
+            let est_laps = f
+                .fuel
+                .avg
+                .laps
+                .or(f.fuel.laps_empty)
+                .filter(|v| *v > 0.0)
+                .unwrap_or(f.laps_fuel);
+            SlotReadout::new(
+                "est_laps",
+                "EST LAPS",
+                if est_laps > 0.0 {
+                    format!("{est_laps:.1}")
+                } else {
+                    "—".into()
+                },
+            )
+        }
+        "fuel_per_lap" => SlotReadout::new(
+            "fuel_per_lap",
+            "FUEL/LAP",
+            f.fuel
+                .avg
+                .usage
+                .or(f.fuel.ema_usage)
+                .or(f.fuel_ema_l)
+                .map(|l| format!("{:.3}", cfg.conv_fuel(l)))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "refuel" => SlotReadout::new(
+            "refuel",
+            "REFUEL",
+            f.fuel
+                .add
+                .or(f.fuel.avg.refuel)
+                .map(|l| format!("{:.1}", cfg.conv_fuel(l)))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "pit" => SlotReadout::new(
+            "pit",
+            "PIT",
+            match f.fuel.window {
+                Some((a, b)) if a > 0 && b > 0 => format!("L{a}-{b}"),
+                _ => "—".into(),
+            },
+        ),
+        "tire_sets" => {
+            let mut slot = SlotReadout::new(
+                "tire_sets",
+                "TIRES",
+                match f.tire_sets.available {
+                    Some(255) => "UNL".into(),
+                    Some(n) if n >= 0 => n.to_string(),
+                    _ => "—".into(),
+                },
+            );
+            if matches!(f.tire_sets.available, Some(0..=254)) {
+                slot = slot.with_unit("SETS");
+            }
+            slot
+        }
+        "ahead" => SlotReadout::new(
+            "ahead",
+            "AHEAD",
+            nearest_gaps(f)
+                .0
+                .map(|g| format!("{g:+.2}"))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "behind" => SlotReadout::new(
+            "behind",
+            "BEHIND",
+            nearest_gaps(f)
+                .1
+                .map(|g| format!("{g:+.2}"))
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "delta" => SlotReadout::new(
+            "delta",
+            "DELTA",
+            f.delta
+                .map(|d| format!("{d:+.3}"))
+                .unwrap_or_else(|| "—".into()),
+        )
+        .with_tone(SlotTone::Delta),
+        "last_lap" => SlotReadout::new("last_lap", "LAST", fmt_lap(f.last_lap_s)),
+        "best_lap" => SlotReadout::new("best_lap", "BEST", fmt_lap(f.best_lap_s)),
+        "cur_lap" => SlotReadout::new("cur_lap", "CUR", fmt_lap(f.cur_lap_s)),
+        "track_temp" => SlotReadout::new(
+            "track_temp",
+            "TRACK",
+            f.track_temp
+                .map(|c| {
+                    let v = cfg.conv_temp(c);
+                    if imperial {
+                        format!("{v:.0}°F")
+                    } else {
+                        format!("{v:.0}°C")
+                    }
+                })
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "air_temp" => SlotReadout::new(
+            "air_temp",
+            "AIR",
+            f.air_temp
+                .map(|c| {
+                    let v = cfg.conv_temp(c);
+                    if imperial {
+                        format!("{v:.0}°F")
+                    } else {
+                        format!("{v:.0}°C")
+                    }
+                })
+                .unwrap_or_else(|| "—".into()),
+        ),
+        "laps_left" => SlotReadout::new("laps_left", "LEFT", laps_left(f)),
+        "car_number" => SlotReadout::new(
+            "car_number",
+            "CAR",
+            if f.car_number.is_empty() {
+                "—".into()
+            } else {
+                crate::telemetry::format_car_number(&f.car_number)
+            },
+        ),
+        "irating" => SlotReadout::new(
+            "irating",
+            "IR",
+            if f.irating >= 1000 {
+                format!("{:.1}k", f.irating as f32 / 1000.0)
+            } else {
+                format!("{}", f.irating)
+            },
+        ),
+        "license" => SlotReadout::new(
+            "license",
+            "SR",
+            if !f.license.is_empty() {
+                f.license.clone()
+            } else {
+                f.cars
+                    .iter()
+                    .find(|c| c.is_player)
+                    .map(|c| c.license.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "—".into())
+            },
+        ),
+        other => SlotReadout::new(other, other, "—"),
+    }
+}
+
+fn laps_left(f: &TelemetryFrame) -> String {
+    if let Some(total) = crate::telemetry::finite_laps_total(f.laps_total) {
+        let lead = if f.lead_lap > 0 { f.lead_lap } else { f.lap };
+        format!("{}", (total - lead).max(0))
+    } else if let Some(rem) = f
+        .session_laps_remain
+        .filter(|v| v.is_finite() && *v < 32_000.0)
+    {
+        format!("{:.0}", rem)
+    } else {
+        "—".into()
     }
 }
 
@@ -624,6 +846,31 @@ impl Scene {
         self.text(runs, x, cy, align, max_w);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn slot_value(
+        &mut self,
+        slot: &SlotReadout,
+        size: f32,
+        rgb: Rgb,
+        x: f32,
+        cy: f32,
+        align: Align,
+        max_w: f32,
+        unit_size: f32,
+    ) {
+        let unit = slot.unit.as_deref().map(|text| {
+            let (weight, unit_rgb, gap) = if slot.metric == "tire_sets" {
+                (Weight::Bold, VALUE, 5.5)
+            } else if slot.tone == SlotTone::Cyan {
+                (Weight::Medium, CYAN, 6.0)
+            } else {
+                (Weight::Regular, LABEL, 4.5)
+            };
+            (text, unit_size, weight, unit_rgb, gap)
+        });
+        self.value(&slot.value, unit, size, rgb, x, cy, align, max_w);
+    }
+
     fn led(&mut self, c: (f32, f32), rgb: Rgb) {
         self.ops.push(Op::Glow {
             c,
@@ -649,18 +896,30 @@ impl Scene {
         ] {
             self.rect([l, 141.5, r, 188.5], CARD, 5.0);
         }
-        for (label, value, x, max_w, rgb) in [
-            ("LAP", &v.lap, 185.2, 102.0, VALUE),
-            ("POS", &v.pos, 274.0, 48.0, VALUE),
-            ("CAUTIONS", &v.cautions, 346.0, 68.0, YELLOW),
-            ("INC", &v.incidents, 425.0, 62.0, VALUE),
-            ("BIAS", &v.bias, 498.0, 62.0, VALUE),
-            ("WEDGE", &v.wedge, 568.5, 62.0, VALUE),
-        ] {
-            let label_rgb = if rgb == YELLOW { YELLOW } else { LABEL };
-            let run = self.run(label, 12.1, Weight::Regular, label_rgb);
+        for (i, (x, max_w)) in [
+            (185.2, 102.0),
+            (274.0, 48.0),
+            (346.0, 68.0),
+            (425.0, 62.0),
+            (498.0, 62.0),
+            (568.5, 62.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = &v.slots.header[i];
+            if slot.is_none() {
+                continue;
+            }
+            let rgb = slot_value_rgb(slot, v.delta_faster);
+            let label_rgb = if slot.tone == SlotTone::Yellow {
+                YELLOW
+            } else {
+                LABEL
+            };
+            let run = self.run(&slot.label, 12.1, Weight::Regular, label_rgb);
             self.text(vec![run], x, 152.5, Align::Center, max_w);
-            self.value(value, None, 22.3, rgb, x, 172.5, Align::Center, max_w);
+            self.slot_value(slot, 22.3, rgb, x, 172.5, Align::Center, max_w, 11.0);
         }
         let (fill, ink) = match v.side_led {
             None => (CARD, LABEL),
@@ -762,14 +1021,23 @@ impl Scene {
         for x in [140.0, 224.5] {
             self.rect([x, 315.3, x + 61.0, 316.7], RULE, 0.0);
         }
-        let runs = vec![
-            self.run("TRACK", 12.0, Weight::Regular, LABEL),
-            Run {
-                gap: 11.5,
-                ..self.run(&v.track, 15.2, Weight::Medium, VALUE)
-            },
-        ];
-        self.text(runs, 212.8, 415.0, Align::Center, 150.0);
+        if !v.slots.track.is_none() {
+            let rgb = slot_value_rgb(&v.slots.track, v.delta_faster);
+            let mut runs = vec![
+                self.run(&v.slots.track.label, 12.0, Weight::Regular, LABEL),
+                Run {
+                    gap: 11.5,
+                    ..self.run(&v.slots.track.value, 15.2, Weight::Medium, rgb)
+                },
+            ];
+            if let Some(unit) = &v.slots.track.unit {
+                runs.push(Run {
+                    gap: 4.5,
+                    ..self.run(unit, 11.9, Weight::Regular, LABEL)
+                });
+            }
+            self.text(runs, 212.8, 415.0, Align::Center, 150.0);
+        }
     }
 
     fn pedals(&mut self, v: &DashV3View) {
@@ -811,86 +1079,72 @@ impl Scene {
     }
 
     fn center(&mut self, v: &DashV3View) {
-        let runs = vec![
-            self.run(&v.speed, 23.6, Weight::Medium, VALUE),
-            Run {
-                gap: 4.5,
-                ..self.run(&v.speed_unit, 11.9, Weight::Regular, LABEL)
-            },
-        ];
-        self.text(runs, 443.5, 223.5, Align::Center, 100.0);
+        if !v.slots.center_speed.is_none() {
+            let rgb = slot_value_rgb(&v.slots.center_speed, v.delta_faster);
+            let mut runs = vec![self.run(&v.slots.center_speed.value, 23.6, Weight::Medium, rgb)];
+            if let Some(unit) = &v.slots.center_speed.unit {
+                runs.push(Run {
+                    gap: 4.5,
+                    ..self.run(unit, 11.9, Weight::Regular, LABEL)
+                });
+            }
+            self.text(runs, 443.5, 223.5, Align::Center, 100.0);
+        }
         let run = self.run(&v.gear, 160.0, Weight::Medium, (244, 244, 244));
         self.text(vec![run], 427.0, 317.0, Align::Center, 150.0);
-        let run = self.run(&v.rpm, 24.2, Weight::Medium, VALUE);
-        self.text(vec![run], 427.7, 408.0, Align::Center, 90.0);
+        if !v.slots.center_rpm.is_none() {
+            let rgb = slot_value_rgb(&v.slots.center_rpm, v.delta_faster);
+            let mut runs = vec![self.run(&v.slots.center_rpm.value, 24.2, Weight::Medium, rgb)];
+            if let Some(unit) = &v.slots.center_rpm.unit {
+                runs.push(Run {
+                    gap: 4.5,
+                    ..self.run(unit, 11.9, Weight::Regular, LABEL)
+                });
+            }
+            self.text(runs, 427.7, 408.0, Align::Center, 90.0);
+        }
     }
 
     fn fuel(&mut self, v: &DashV3View) {
-        let sets = v
-            .tire_unit
-            .then_some(("SETS", 12.2, Weight::Bold, VALUE, 5.5));
-        let gal = Some((v.fuel_unit.as_str(), 12.7, Weight::Medium, CYAN, 6.0));
-        let rows = [
-            (
-                ("FUEL", &v.fuel, gal, CYAN),
-                ("EST LAPS", &v.est_laps, None),
-            ),
-            (
-                ("FUEL/LAP", &v.fuel_per_lap, None, VALUE),
-                ("REFUEL", &v.refuel, None),
-            ),
-            (("PIT", &v.pit, None, VALUE), ("TIRES", &v.tire_sets, sets)),
-        ];
-        for (i, (left, right)) in rows.into_iter().enumerate() {
+        for i in 0..3 {
             let dy = i as f32 * 59.6;
             self.rect([561.5, 230.0 + dy, 725.0, 283.0 + dy], CARD, 5.0);
-            self.label(left.0, 569.8, 241.3 + dy, Align::Left);
-            self.label(right.0, 716.0, 241.3 + dy, Align::Right);
-            self.value(
-                left.1,
-                left.2,
-                23.7,
-                left.3,
-                570.2,
-                261.4 + dy,
-                Align::Left,
-                86.0,
-            );
-            self.value(
-                right.1,
-                right.2,
-                23.7,
-                VALUE,
-                716.2,
-                261.4 + dy,
-                Align::Right,
-                52.0,
-            );
+            let left = &v.slots.fuel[i * 2];
+            let right = &v.slots.fuel[i * 2 + 1];
+            if !left.is_none() {
+                let rgb = slot_value_rgb(left, v.delta_faster);
+                self.label(&left.label, 569.8, 241.3 + dy, Align::Left);
+                self.slot_value(left, 23.7, rgb, 570.2, 261.4 + dy, Align::Left, 86.0, 12.7);
+            }
+            if !right.is_none() {
+                let rgb = slot_value_rgb(right, v.delta_faster);
+                self.label(&right.label, 716.0, 241.3 + dy, Align::Right);
+                self.slot_value(
+                    right,
+                    23.7,
+                    rgb,
+                    716.2,
+                    261.4 + dy,
+                    Align::Right,
+                    52.0,
+                    12.2,
+                );
+            }
         }
     }
 
     fn footer(&mut self, v: &DashV3View) {
-        for (i, (label, value)) in [
-            ("AHEAD", &v.ahead),
-            ("BEHIND", &v.behind),
-            ("DELTA", &v.delta),
-            ("LAST", &v.last),
-            ("BEST", &v.best),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, slot) in v.slots.footer.iter().enumerate() {
             let l = 134.0 + i as f32 * 118.9;
             let cx = l + 56.2;
-            let (fill, label_rgb, rgb) = match (i == 2, v.delta_faster) {
-                (true, Some(true)) => (PANEL_GREEN, (214, 246, 212), (240, 252, 240)),
-                (true, Some(false)) => (CARD, LABEL, YELLOW),
-                _ => (CARD, LABEL, VALUE),
-            };
+            let (fill, label_rgb, rgb) = footer_colors(slot, v.delta_faster);
             self.rect([l, 435.5, l + 112.5, 488.7], fill, 5.0);
-            let run = self.run(label, 12.0, Weight::Regular, label_rgb);
+            if slot.is_none() {
+                continue;
+            }
+            let run = self.run(&slot.label, 12.0, Weight::Regular, label_rgb);
             self.text(vec![run], cx, 446.6, Align::Center, 100.0);
-            self.value(value, None, 25.2, rgb, cx, 468.5, Align::Center, 100.0);
+            self.slot_value(slot, 25.2, rgb, cx, 468.5, Align::Center, 100.0, 12.0);
         }
     }
 }
@@ -957,6 +1211,31 @@ fn wear_rgb(frac: f32) -> Rgb {
         YELLOW
     } else {
         BRAKE
+    }
+}
+
+fn slot_value_rgb(slot: &SlotReadout, delta_faster: Option<bool>) -> Rgb {
+    match slot.tone {
+        SlotTone::Yellow => YELLOW,
+        SlotTone::Cyan => CYAN,
+        SlotTone::Delta => match delta_faster {
+            Some(true) => LED_GREEN,
+            Some(false) => YELLOW,
+            None => VALUE,
+        },
+        SlotTone::Default => VALUE,
+    }
+}
+
+fn footer_colors(slot: &SlotReadout, delta_faster: Option<bool>) -> (Rgb, Rgb, Rgb) {
+    if slot.tone == SlotTone::Delta {
+        match delta_faster {
+            Some(true) => (PANEL_GREEN, (214, 246, 212), (240, 252, 240)),
+            Some(false) => (CARD, LABEL, YELLOW),
+            None => (CARD, LABEL, VALUE),
+        }
+    } else {
+        (CARD, LABEL, slot_value_rgb(slot, delta_faster))
     }
 }
 
@@ -1264,12 +1543,6 @@ mod tests {
             wear_frac: Some(wear),
         };
         DashV3View {
-            lap: "42 / 200".into(),
-            pos: "P4".into(),
-            cautions: "2".into(),
-            incidents: "0/17".into(),
-            bias: "66.5".into(),
-            wedge: "0.0".into(),
             flag_title: "GREEN".into(),
             tires: [
                 tire("LF", 0.94, 205.0, "26.5"),
@@ -1277,43 +1550,56 @@ mod tests {
                 tire("LR", 0.95, 198.0, "25.2"),
                 tire("RR", 0.89, 224.0, "32.4"),
             ],
-            track: "108°F".into(),
             throttle: 1.0,
             brake: 0.0,
-            speed: "184".into(),
-            speed_unit: "MPH".into(),
             gear: "4".into(),
-            rpm: "8420".into(),
-            fuel: "12.4".into(),
-            fuel_unit: "GAL".into(),
-            est_laps: "38.2".into(),
-            fuel_per_lap: "0.324".into(),
-            refuel: "51.2".into(),
-            pit: "L76-80".into(),
-            tire_sets: "5".into(),
-            tire_unit: true,
-            ahead: "+0.42".into(),
-            behind: "-0.28".into(),
-            delta: "-0.142".into(),
             delta_faster: Some(true),
-            last: "29.84".into(),
-            best: "29.41".into(),
             shift: ShiftLights {
                 lit: [true; TOP_LED_COUNT],
                 blink: true,
             },
             side_led: Some(LED_GREEN),
+            slots: DashV3Slots {
+                header: [
+                    SlotReadout::new("lap", "LAP", "42 / 200"),
+                    SlotReadout::new("position", "POS", "P4"),
+                    SlotReadout::new("cautions", "CAUTIONS", "2").with_tone(SlotTone::Yellow),
+                    SlotReadout::new("incidents", "INC", "0/17"),
+                    SlotReadout::new("brake_bias", "BIAS", "66.5"),
+                    SlotReadout::new("wedge", "WEDGE", "0.0"),
+                ],
+                center_speed: SlotReadout::new("speed", "SPEED", "184").with_unit("MPH"),
+                center_rpm: SlotReadout::new("rpm", "RPM", "8420"),
+                fuel: [
+                    SlotReadout::new("fuel", "FUEL", "12.4")
+                        .with_unit("GAL")
+                        .with_tone(SlotTone::Cyan),
+                    SlotReadout::new("est_laps", "EST LAPS", "38.2"),
+                    SlotReadout::new("fuel_per_lap", "FUEL/LAP", "0.324"),
+                    SlotReadout::new("refuel", "REFUEL", "51.2"),
+                    SlotReadout::new("pit", "PIT", "L76-80"),
+                    SlotReadout::new("tire_sets", "TIRES", "5").with_unit("SETS"),
+                ],
+                footer: [
+                    SlotReadout::new("ahead", "AHEAD", "+0.42"),
+                    SlotReadout::new("behind", "BEHIND", "-0.28"),
+                    SlotReadout::new("delta", "DELTA", "-0.142").with_tone(SlotTone::Delta),
+                    SlotReadout::new("last_lap", "LAST", "29.84"),
+                    SlotReadout::new("best_lap", "BEST", "29.41"),
+                ],
+                track: SlotReadout::new("track_temp", "TRACK", "108°F"),
+            },
         }
     }
 
     /// Longest values each field can realistically show.
     fn long_view() -> DashV3View {
         let mut v = mockup_view();
-        v.lap = "142 / 200".into();
-        v.pos = "P43".into();
-        v.cautions = "12".into();
-        v.incidents = "117/125".into();
-        v.wedge = "-10.5".into();
+        v.slots.header[0].value = "142 / 200".into();
+        v.slots.header[1].value = "P43".into();
+        v.slots.header[2].value = "12".into();
+        v.slots.header[3].value = "117/125".into();
+        v.slots.header[5].value = "-10.5".into();
         v.flag_title = "MEATBALL".into();
         v.side_led = flag_led_rgb(Some("meatball"));
         for t in &mut v.tires {
@@ -1324,15 +1610,15 @@ mod tests {
         v.brake = 0.6;
         v.throttle = 0.35;
         v.gear = "R".into();
-        v.rpm = "12850".into();
-        v.fuel = "102.4".into();
-        v.est_laps = "138.2".into();
-        v.refuel = "101.2".into();
-        v.pit = "L176-180".into();
-        v.ahead = "+102.42".into();
-        v.delta = "+12.142".into();
+        v.slots.center_rpm.value = "12850".into();
+        v.slots.fuel[0].value = "102.4".into();
+        v.slots.fuel[1].value = "138.2".into();
+        v.slots.fuel[3].value = "101.2".into();
+        v.slots.fuel[4].value = "L176-180".into();
+        v.slots.footer[0].value = "+102.42".into();
+        v.slots.footer[2].value = "+12.142".into();
         v.delta_faster = Some(false);
-        v.last = "129.84".into();
+        v.slots.footer[3].value = "129.84".into();
         v
     }
 
@@ -1534,5 +1820,64 @@ mod tests {
     fn kpa_converts_to_psi() {
         let psi = kpa_to_psi(183.0);
         assert!((psi - 26.54).abs() < 0.05, "psi={psi}");
+    }
+
+    fn scene_texts(ops: &[Op]) -> Vec<String> {
+        ops.iter()
+            .flat_map(|op| match op {
+                Op::Text { runs, .. } => {
+                    runs.iter().map(|run| run.text.clone()).collect::<Vec<_>>()
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    fn live_view(cfg: &OverlayConfig) -> DashV3View {
+        build_view(cfg, &TelemetryFrame::default(), true, 7.0, 0.0)
+    }
+
+    #[test]
+    fn default_slots_keep_mockup_labels() {
+        let texts = scene_texts(&build_scene(&live_view(&OverlayConfig::default()), 1.0));
+        for label in [
+            "LAP", "POS", "CAUTIONS", "INC", "BIAS", "WEDGE", "FUEL", "EST LAPS", "FUEL/LAP",
+            "REFUEL", "PIT", "TIRES", "AHEAD", "BEHIND", "DELTA", "LAST", "BEST", "TRACK",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == label),
+                "missing default label {label} in {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn header_slot_can_show_fuel() {
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["dash_v3"]["header_1"] = serde_json::json!("fuel");
+        let view = live_view(&cfg);
+        assert_eq!(view.slots.header[0].metric, "fuel");
+        assert_eq!(view.slots.header[0].label, "FUEL");
+        let texts = scene_texts(&build_scene(&view, 1.0));
+        assert!(
+            texts.iter().any(|text| text == "FUEL"),
+            "header remap should paint FUEL: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "LAP"),
+            "default LAP label should leave header 1: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn none_slot_hides_card_text() {
+        let mut cfg = OverlayConfig::default();
+        cfg.cfg["dash_v3"]["header_1"] = serde_json::json!("none");
+        let texts = scene_texts(&build_scene(&live_view(&cfg), 1.0));
+        assert!(
+            !texts.iter().any(|text| text == "LAP"),
+            "None should hide the LAP card: {texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "POS"));
     }
 }
