@@ -28,7 +28,10 @@ pub const WIDGET_NAV_GROUPS: &[(&str, &[&str])] = &[
         "Timing",
         &["laptime_log", "sector_timing", "delta_bar", "lap_compare"],
     ),
-    ("Driving", &["dash", "inputs", "fuel_calc", "tire_panel"]),
+    (
+        "Driving",
+        &["dash", "dash_v3", "inputs", "fuel_calc", "tire_panel"],
+    ),
     (
         "Session",
         &[
@@ -280,6 +283,11 @@ pub fn setting_groups(section: &str) -> Vec<(&'static str, &'static [&'static st
                 &["irating_abbreviate", "show_irating_projection"],
             ),
             ("Safety Rating", &["show_sr_projection"]),
+            ("Colors", &["colors"]),
+        ],
+        "dash_v3" => vec![
+            ("Layout", &["text_scale"]),
+            ("Shift lights", &["shift_blink", "shift_blink_hz"]),
             ("Colors", &["colors"]),
         ],
         "inputs" => vec![
@@ -630,6 +638,7 @@ pub fn setting_visible(section: &str, key: &str, values: &HashMap<String, Value>
         ("dash", "shift_blink_hz" | "shift_blink_pct" | "shift_blink_max_sec") => {
             flag(values, "show_shift_bar", true) && flag(values, "shift_blink", false)
         }
+        ("dash_v3", "shift_blink_hz") => flag(values, "shift_blink", true),
         ("dash", "start_go_text" | "start_set_text" | "start_ready_text") => {
             flag(values, "show_flags", true)
         }
@@ -725,6 +734,7 @@ pub fn tab_color(section: &str) -> &'static str {
         "fuel_calc" => "#ff9416",
         "radar" => "#ff5b5b",
         "dash" => "#46df7a",
+        "dash_v3" => "#46df7a",
         "inputs" => "#28cfe0",
         "delta_bar" => "#9ee84b",
         "flags" => "#ff7ec2",
@@ -909,6 +919,7 @@ pub fn pretty_key(key: &str) -> String {
         "show_subtask_music" => return "Music".into(),
         "show_icons" => return "Icons".into(),
         "show_input_pct" => return "Input %".into(),
+        "dash_v3" => return "Dash v3".into(),
         "car_label" => return "Dot number".into(),
         "grow" => return "Grow with field".into(),
         _ => {}

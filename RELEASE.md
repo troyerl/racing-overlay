@@ -5,6 +5,10 @@ release workflow reads the **topmost** `## <version>` section below: that versio
 becomes the git tag / installer version, and the bullet points become the GitHub
 Release notes. To cut a release, add a new section to the top and push.
 
+## 2.1.0 - 2026-12-24
+
+- **Dash v3.** New wheel-housing dash with working shift lights, flag side LEDs, and live iRacing readouts for lap, position, cautions, incidents, bias, wedge, tires, fuel, gaps, and delta. Turn it on under Driving → Dash v3. The original dash is unchanged.
+
 ## 2.0.5 - 2026-12-03
 
 - **Dash pedal percent.** The dash center shows throttle, brake, and clutch as 0–100. Turn it off under Dash → Center medallion → Input %.

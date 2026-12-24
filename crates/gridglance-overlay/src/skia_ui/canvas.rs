@@ -1,6 +1,7 @@
 //! Skia CPU surface → premul BGRA for UpdateLayeredWindow.
 
 use super::types::{FontSpec, Rect, Rgba};
+use crate::widgets::dash_v3::Weight;
 use skia_safe::{
     surfaces, AlphaType, BlendMode, Color, Color4f, ColorType, Font, FontMgr, FontStyle, ImageInfo,
     Paint, PaintStyle, Point, Surface, TextBlob, TileMode, Typeface,
@@ -14,6 +15,8 @@ pub struct Canvas {
     face_regular: Option<Typeface>,
     face_bold: Option<Typeface>,
     face_icons: Option<Typeface>,
+    /// Regular, Medium, Bold. Loaded on first use; only Dash v3 needs them.
+    faces_roboto: std::cell::OnceCell<[Option<Typeface>; 3]>,
 }
 
 impl Canvas {
@@ -40,6 +43,7 @@ impl Canvas {
             face_regular,
             face_bold,
             face_icons,
+            faces_roboto: std::cell::OnceCell::new(),
         })
     }
 
@@ -727,6 +731,99 @@ impl Canvas {
         }
         f(self);
         self.surface.canvas().restore();
+    }
+
+    /// Dash v3 housing art, stretched to `dest` (callers keep the art aspect).
+    pub fn draw_dash_housing(&mut self, art: &(u32, u32, Vec<u8>), dest: Rect) {
+        use skia_safe::{Data, FilterMode, MipmapMode, SamplingOptions};
+        static CACHE: std::sync::OnceLock<Option<skia_safe::Image>> = std::sync::OnceLock::new();
+        let image = CACHE.get_or_init(|| {
+            let (w, h, rgba) = art;
+            let info = ImageInfo::new(
+                (*w as i32, *h as i32),
+                ColorType::RGBA8888,
+                AlphaType::Unpremul,
+                None,
+            );
+            skia_safe::images::raster_from_data(&info, Data::new_copy(rgba), (*w as usize) * 4)
+                .and_then(|img| img.with_default_mipmaps())
+        });
+        let Some(image) = image else { return };
+        self.surface.canvas().draw_image_rect_with_sampling_options(
+            image,
+            None,
+            dest.to_skia(),
+            SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear),
+            &Paint::default(),
+        );
+    }
+
+    /// Radial falloff from `color` at the center to transparent at `radius`.
+    pub fn radial_glow(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let shader = skia_safe::Shader::radial_gradient(
+            Point::new(cx, cy),
+            radius.max(0.1),
+            [
+                Color::from_argb(color.a, color.r, color.g, color.b),
+                Color::from_argb(0, color.r, color.g, color.b),
+            ]
+            .as_ref(),
+            None,
+            TileMode::Clamp,
+            None,
+            None,
+        );
+        let Some(shader) = shader else { return };
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_shader(shader);
+        self.surface
+            .canvas()
+            .draw_circle(Point::new(cx, cy), radius, &paint);
+    }
+
+    fn roboto_font(&self, size: f32, weight: Weight) -> Font {
+        let faces = self.faces_roboto.get_or_init(|| {
+            [Weight::Regular, Weight::Medium, Weight::Bold].map(|w| {
+                self.font_mgr
+                    .new_from_data(crate::icons::roboto_bytes(w), None)
+            })
+        });
+        let Some(face) = faces[weight as usize].clone() else {
+            return self.font(FontSpec {
+                size,
+                bold: weight != Weight::Regular,
+            });
+        };
+        let mut font = Font::new(face, size);
+        font.set_edging(skia_safe::font::Edging::AntiAlias);
+        font.set_hinting(skia_safe::FontHinting::None);
+        font.set_subpixel(true);
+        font
+    }
+
+    /// Advance width of `text` in Roboto.
+    pub fn measure_roboto(&self, text: &str, size: f32, weight: Weight) -> f32 {
+        self.roboto_font(size, weight).measure_str(text, None).0
+    }
+
+    /// Roboto text from its left edge and baseline.
+    pub fn text_roboto(
+        &mut self,
+        text: &str,
+        x: f32,
+        baseline: f32,
+        size: f32,
+        weight: Weight,
+        color: Rgba,
+    ) {
+        let font = self.roboto_font(size, weight);
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_color(Color::from_argb(color.a, color.r, color.g, color.b));
+        self.surface
+            .canvas()
+            .draw_str(text, Point::new(x, baseline), &font, &paint);
     }
 
     /// Decode a PNG and draw it centered inside `dest` (aspect-fit, rounded).

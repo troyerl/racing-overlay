@@ -289,7 +289,7 @@ fn sanitize_lan_host_label(raw: &str) -> Option<String> {
 }
 
 fn read_lan_host_name() -> Option<String> {
-    let from_env = {
+    let from_env: Option<String> = {
         #[cfg(windows)]
         {
             std::env::var("COMPUTERNAME").ok()

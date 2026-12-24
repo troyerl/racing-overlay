@@ -130,14 +130,15 @@ impl TelemNeeds {
         let map_exp = map_wind && cfg.bool_key("map", "show_expanded_weather", false);
         let lap_log = cfg.widget_shown("laptime_log");
         let lap_log_temp = lap_log && cfg.has_column("laptime_log", "temp");
+        let dash_v3 = cfg.widget_shown("dash_v3");
         let air_temp = show_temps || cfg.uses_metric("air_temp");
-        let track_temp_ui = show_temps || cfg.uses_metric("track_temp") || lap_log_temp;
+        let track_temp_ui = show_temps || cfg.uses_metric("track_temp") || lap_log_temp || dash_v3;
         let wind = show_wind || map_wind;
         let skies = show_skies || cfg.uses_metric("weather");
         let rain = show_rain || map_exp || cfg.uses_metric("track_wetness");
         let pit_advisor = cfg.widget_shown("pit_advisor");
         let fuel_calc = cfg.widget_shown("fuel_calc");
-        let relative = cfg.widget_shown("relative");
+        let relative = cfg.widget_shown("relative") || dash_v3;
         let standings = cfg.widget_shown("standings");
         let leaderboard = cfg.widget_shown("leaderboard_strip");
         let sys_panel = cfg.widget_shown("system_panel");
@@ -157,7 +158,7 @@ impl TelemNeeds {
             .get("upload_race_laps")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let dash = cfg.widget_shown("dash");
+        let dash = cfg.widget_shown("dash") || dash_v3;
         let map_sector_hl =
             map && cfg.bool_key("sector_timing", "highlight_active_sector_on_map", false);
         let pit_col = (relative && cfg.has_column("relative", "pit"))
@@ -171,7 +172,7 @@ impl TelemNeeds {
             rain,
             weather_model: pit_advisor,
             // Fuel EMA + snapshot only for widgets that display them.
-            fuel: fuel_calc || pit_advisor,
+            fuel: fuel_calc || pit_advisor || dash_v3,
             pit_loss: pit_advisor
                 || (fuel_calc && cfg.bool_key("fuel_calc", "show_pit_compare", true)),
             pit_advisor,
@@ -189,8 +190,9 @@ impl TelemNeeds {
             radar: cfg.widget_shown("radar"),
             radio: cfg.widget_shown("radio_tower"),
             delta: cfg.widget_shown("delta_bar")
-                || (dash && cfg.bool_key("dash", "show_delta_bar", false))
-                || cfg.uses_metric("delta"),
+                || (cfg.widget_shown("dash") && cfg.bool_key("dash", "show_delta_bar", false))
+                || cfg.uses_metric("delta")
+                || dash_v3,
             dash,
             map,
             flags: cfg.widget_shown("flags"),
@@ -210,6 +212,7 @@ pub const WIDGET_KEYS: &[&str] = &[
     "radar",
     "map",
     "dash",
+    "dash_v3",
     "laptime_log",
     "fuel_calc",
     "inputs",
@@ -228,6 +231,16 @@ pub const WIDGET_KEYS: &[&str] = &[
     "pace_caution",
 ];
 
+/// Snap a resized panel to its locked aspect ratio, if the widget has one.
+pub fn snap_panel_size(key: &str, w: i32, h: i32) -> (i32, i32) {
+    if key != "dash_v3" {
+        return (w, h);
+    }
+    let aspect = crate::widgets::dash_v3::ART_W / crate::widgets::dash_v3::ART_H;
+    let w = (w as f32).max(h as f32 * aspect);
+    (w.round() as i32, (w / aspect).round() as i32)
+}
+
 /// Default geometries (x, y, w, h) for **Data** panel style.
 pub fn default_geom(key: &str) -> (i32, i32, i32, i32) {
     match key {
@@ -236,6 +249,7 @@ pub fn default_geom(key: &str) -> (i32, i32, i32, i32) {
         "radar" => (920, 40, 220, 220),
         "map" => (920, 280, 360, 360),
         "dash" => (40, 580, 520, 160),
+        "dash_v3" => (40, 360, 702, 460),
         "laptime_log" => (580, 580, 320, 220),
         "fuel_calc" => (440, 500, 460, 380),
         "inputs" => (340, 760, 280, 160),
@@ -372,7 +386,7 @@ pub fn elegant_content_size(cfg: &OverlayConfig, key: &str) -> (i32, i32) {
             h += 14;
             (360, h.max(170))
         }
-        "dash" | "standings" | "relative" => {
+        "dash" | "dash_v3" | "standings" | "relative" => {
             let (_, _, w, h) = default_geom(key);
             (w, h)
         }
@@ -2010,7 +2024,8 @@ fn default_colors() -> Map<String, Value> {
 fn default_show(key: &str) -> bool {
     !matches!(
         key,
-        "tire_panel"
+        "dash_v3"
+            | "tire_panel"
             | "pit_board"
             | "weather_panel"
             | "leaderboard_strip"
@@ -2031,7 +2046,7 @@ fn default_cfg() -> Value {
         section.insert("show".into(), Value::Bool(default_show(key)));
         section.insert("corner_radius_frac".into(), json!(0.0));
         section.insert("colors".into(), Value::Object(default_colors()));
-        if !matches!(*key, "standings" | "relative" | "dash") {
+        if !matches!(*key, "standings" | "relative" | "dash" | "dash_v3") {
             section.insert("panel_style".into(), Value::String("data".into()));
         }
         // Table / radar defaults (Python parity) so demo works without a full CFG dump.
@@ -2163,6 +2178,11 @@ fn default_cfg() -> Value {
             section.insert("show_sr_projection".into(), Value::Bool(false));
             section.insert("irating_abbreviate".into(), Value::Bool(true));
             section.insert("irating_show_icon".into(), Value::Bool(true));
+        }
+        if *key == "dash_v3" {
+            section.insert("text_scale".into(), json!(1.0));
+            section.insert("shift_blink".into(), Value::Bool(true));
+            section.insert("shift_blink_hz".into(), json!(7.0));
         }
         if *key == "flags" {
             section.insert("idle_text".into(), Value::String("TRACK CLEAR".into()));
@@ -3016,5 +3036,26 @@ mod tests {
         assert!(!n.flags);
         assert!(n.dash);
         assert!(n.map);
+    }
+
+    #[test]
+    fn dash_v3_enables_fuel_relative_delta_and_track_temp() {
+        let mut cfg = OverlayConfig::default();
+        hide(&mut cfg, "dash");
+        hide(&mut cfg, "relative");
+        hide(&mut cfg, "fuel_calc");
+        hide(&mut cfg, "pit_advisor");
+        hide(&mut cfg, "delta_bar");
+        hide(&mut cfg, "weather_panel");
+        hide(&mut cfg, "standings");
+        hide(&mut cfg, "laptime_log");
+        cfg.cfg["dash_v3"]["show"] = json!(true);
+        let n = cfg.telem_needs();
+        assert!(n.dash);
+        assert!(n.fuel);
+        assert!(n.relative);
+        assert!(n.delta);
+        assert!(n.track_temp);
+        assert!(n.standings_order());
     }
 }

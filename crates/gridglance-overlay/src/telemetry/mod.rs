@@ -402,6 +402,63 @@ pub struct TelemetryFrame {
     /// Player tire-set inventory from iRacing (`255` = unlimited).
     #[serde(default)]
     pub tire_sets: TireSets,
+    /// `PlayerCarSLFirstRPM` — first shift-light RPM, when the car publishes it.
+    #[serde(default)]
+    pub sl_first_rpm: Option<f32>,
+    /// `PlayerCarSLLastRPM` — last shift-light RPM.
+    #[serde(default)]
+    pub sl_last_rpm: Option<f32>,
+    /// `PlayerCarSLShiftRPM` — suggested shift RPM.
+    #[serde(default)]
+    pub sl_shift_rpm: Option<f32>,
+    /// `PlayerCarSLBlinkRPM` — blink-all shift-light RPM.
+    #[serde(default)]
+    pub sl_blink_rpm: Option<f32>,
+    /// Live `dcBrakeBias` as a percent (e.g. 66.5).
+    #[serde(default)]
+    pub brake_bias: Option<f32>,
+    /// Live weight-jacker or CarSetup wedge, when the car exposes one.
+    #[serde(default)]
+    pub wedge: Option<f32>,
+    /// Caution rising-edge count for the current session.
+    #[serde(default)]
+    pub cautions: i32,
+}
+
+/// Count session cautions from flag rising edges. Resets when the session changes.
+#[derive(Debug, Clone, Default)]
+pub struct CautionTracker {
+    count: i32,
+    prev_caution: bool,
+    session_key: Option<(Option<i32>, Option<String>)>,
+}
+
+impl CautionTracker {
+    pub fn observe(&mut self, frame: &mut TelemetryFrame) {
+        let key = (frame.subsession_id, frame.session_type.clone());
+        if self.session_key.as_ref() != Some(&key) {
+            self.count = 0;
+            self.prev_caution = false;
+            self.session_key = Some(key);
+        }
+        if !frame.connected {
+            frame.cautions = self.count;
+            return;
+        }
+        let caution = is_caution_flag(frame.flag.as_deref());
+        if caution && !self.prev_caution {
+            self.count = self.count.saturating_add(1);
+        }
+        self.prev_caution = caution;
+        frame.cautions = self.count;
+    }
+}
+
+pub fn is_caution_flag(flag: Option<&str>) -> bool {
+    matches!(
+        flag,
+        Some("yellow") | Some("caution") | Some("yellow_waving") | Some("caution_waving")
+    )
 }
 
 impl TelemetryFrame {
@@ -812,7 +869,9 @@ pub mod demo {
             };
 
             let speed_mps = 55.0 + 8.0 * (t * 0.7).sin() as f32;
-            let rpm = 5200.0 + 800.0 * (t * 1.3).sin() as f32;
+            // Sweep through the shift-light band so Dash v3 LEDs light in demo.
+            let rpm_phase = ((t * 0.35).sin() as f32 + 1.0) * 0.5;
+            let rpm = 4500.0 + rpm_phase * 3800.0;
             let last_lap_s = Some(88.11);
             let best_lap_s = Some(87.90);
             let cur_lap_s = Some((t % lap_est as f64).max(1.0));
@@ -1027,10 +1086,16 @@ pub mod demo {
                 race_split: Some(2),
                 race_split_total: Some(5),
                 pit_repairs_used: Some(0),
+                sl_first_rpm: Some(6200.0),
+                sl_last_rpm: Some(7800.0),
+                sl_shift_rpm: Some(7600.0),
+                sl_blink_rpm: Some(8000.0),
+                brake_bias: Some(66.5),
+                wedge: Some(0.0),
                 tire_sets: super::TireSets {
-                    available: Some(2),
+                    available: Some(5),
                     used: Some(1),
-                    dry_limit: Some(3),
+                    dry_limit: Some(8),
                     left_available: Some(2),
                     left_used: Some(1),
                     right_available: Some(2),
@@ -1159,5 +1224,46 @@ pub mod demo {
             assert_ne!(b, c);
             assert_eq!(a, feed.tick_at(42.0).car_path); // 7 slots × 6s
         }
+    }
+}
+
+#[cfg(test)]
+mod caution_tests {
+    use super::{CautionTracker, TelemetryFrame};
+
+    fn frame(flag: Option<&str>, sid: i32) -> TelemetryFrame {
+        TelemetryFrame {
+            connected: true,
+            flag: flag.map(str::to_string),
+            session_type: Some("Race".into()),
+            subsession_id: Some(sid),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn caution_tracker_counts_rising_edges_and_resets_on_session() {
+        let mut tracker = CautionTracker::default();
+        let mut green = frame(Some("green"), 1);
+        tracker.observe(&mut green);
+        assert_eq!(green.cautions, 0);
+
+        let mut yellow = frame(Some("yellow"), 1);
+        tracker.observe(&mut yellow);
+        assert_eq!(yellow.cautions, 1);
+
+        let mut still_yellow = frame(Some("yellow"), 1);
+        tracker.observe(&mut still_yellow);
+        assert_eq!(still_yellow.cautions, 1);
+
+        let mut green2 = frame(Some("green"), 1);
+        tracker.observe(&mut green2);
+        let mut yellow2 = frame(Some("caution"), 1);
+        tracker.observe(&mut yellow2);
+        assert_eq!(yellow2.cautions, 2);
+
+        let mut next = frame(Some("yellow"), 2);
+        tracker.observe(&mut next);
+        assert_eq!(next.cautions, 1);
     }
 }

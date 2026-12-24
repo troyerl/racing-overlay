@@ -29,6 +29,7 @@ pub struct PanelPaintCtx<'a> {
 pub fn paint_panel(c: &mut Canvas, key: &str, ctx: &mut PanelPaintCtx<'_>) -> bool {
     match key {
         "relative" | "standings" | "dash" => false,
+        "dash_v3" => super::dash_v3::paint(c, ctx.cfg, ctx.frame, ctx.mono_secs, ctx.edit_mode),
         "delta_bar" => simple_panels::paint_delta_bar(
             c,
             ctx.cfg,

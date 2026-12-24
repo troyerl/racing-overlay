@@ -118,6 +118,8 @@ mod win {
         qualify_grid: HashMap<i32, ResultPosEntry>,
         /// Dash white HUD: show from in-game white until the player takes S/F.
         white_flag_hud: WhiteFlagHud,
+        /// CarSetup wedge / crossweight when the YAML publishes one.
+        setup_wedge: Option<f32>,
     }
 
     pub struct IrsdkReader {
@@ -434,6 +436,14 @@ mod win {
                 8000.0
             }
         };
+        let sl_first_rpm = read_shift_rpm(session, "PlayerCarSLFirstRPM");
+        let sl_last_rpm = read_shift_rpm(session, "PlayerCarSLLastRPM");
+        let sl_shift_rpm = read_shift_rpm(session, "PlayerCarSLShiftRPM");
+        let sl_blink_rpm = read_shift_rpm(session, "PlayerCarSLBlinkRPM");
+        let brake_bias = read_brake_bias(session);
+        let wedge = read_f32_opt(session, "dcWeightJackerLeft")
+            .filter(|v| v.is_finite())
+            .or(cache.setup_wedge);
 
         let abs_active = read_bool(session, "BrakeABSactive");
         let (left, right, left2, right2) = car_left_right(session);
@@ -665,8 +675,23 @@ mod win {
             subsession_id: (cache.subsession_id > 0).then_some(cache.subsession_id),
             race_split,
             race_split_total,
+            sl_first_rpm,
+            sl_last_rpm,
+            sl_shift_rpm,
+            sl_blink_rpm,
+            brake_bias,
+            wedge,
             ..Default::default()
         }
+    }
+
+    fn read_shift_rpm(session: &Session, name: &str) -> Option<f32> {
+        unsafe { read_f32_opt(session, name) }.filter(|v| v.is_finite() && *v > 100.0)
+    }
+
+    fn read_brake_bias(session: &Session) -> Option<f32> {
+        let v = unsafe { read_f32_opt(session, "dcBrakeBias") }.filter(|v| v.is_finite())?;
+        Some(if v.abs() <= 1.5 { v * 100.0 } else { v })
     }
 
     /// Resolve pace-car ground speed into `cache.pace_speed_mps` and the pace-car row.
@@ -1927,6 +1952,7 @@ mod win {
         cache.race_split = parse_race_split(yaml);
         cache.race_split_total = parse_race_split_total(yaml);
         cache.subsession_id = yaml_i32(yaml, "SubSessionID").unwrap_or(0);
+        cache.setup_wedge = parse_setup_wedge(yaml);
         cache.drivers = parse_drivers(yaml);
         cache.results = parse_results_positions(yaml);
         cache.qualify_grid = parse_qualify_results(yaml);
@@ -2206,6 +2232,13 @@ mod win {
             }
         }
         None
+    }
+
+    fn parse_setup_wedge(yaml: &str) -> Option<f32> {
+        yaml_f32(yaml, "Wedge")
+            .or_else(|| yaml_f32(yaml, "CrossWeight"))
+            .or_else(|| yaml_f32(yaml, "WeightJacker"))
+            .filter(|v| v.is_finite())
     }
 
     fn yaml_f32(yaml: &str, key: &str) -> Option<f32> {

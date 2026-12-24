@@ -4,6 +4,8 @@
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::Arc;
 
+use crate::widgets::dash_v3::Weight;
+
 /// Family name registered with egui.
 pub const FAMILY: &str = "fa-solid";
 
@@ -13,6 +15,27 @@ pub const BOLD_FAMILY: &str = "Bold";
 const FA_TTF: &[u8] = include_bytes!("../../../assets/fonts/fa-solid-900.ttf");
 const NOTO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
 const NOTO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf");
+const ROBOTO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
+const ROBOTO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Medium.ttf");
+const ROBOTO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Bold.ttf");
+
+/// egui family name for a Roboto weight (Dash v3 lettering).
+pub fn roboto_family(weight: Weight) -> &'static str {
+    match weight {
+        Weight::Regular => "Roboto-Regular",
+        Weight::Medium => "Roboto-Medium",
+        Weight::Bold => "Roboto-Bold",
+    }
+}
+
+/// Roboto TTF bytes for a weight.
+pub fn roboto_bytes(weight: Weight) -> &'static [u8] {
+    match weight {
+        Weight::Regular => ROBOTO_REGULAR,
+        Weight::Medium => ROBOTO_MEDIUM,
+        Weight::Bold => ROBOTO_BOLD,
+    }
+}
 
 /// Raw Font Awesome Solid TTF bytes (for Skia / other raster paths).
 pub fn fa_ttf_bytes() -> &'static [u8] {
@@ -170,6 +193,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         FontFamily::Name(BOLD_FAMILY.into()),
         vec!["NotoSans-Bold".to_owned()],
     );
+    for weight in [Weight::Regular, Weight::Medium, Weight::Bold] {
+        let name = roboto_family(weight);
+        fonts.font_data.insert(
+            name.to_owned(),
+            Arc::new(FontData::from_static(roboto_bytes(weight))),
+        );
+        fonts
+            .families
+            .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
+    }
     // Prefer Noto Sans for HUD body text; keep egui builtins as fallback.
     if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
         prop.insert(0, "NotoSans-Regular".to_owned());

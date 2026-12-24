@@ -642,8 +642,11 @@ impl SkiaPanelHost {
                     lay.y = drag.origin_layout.y + dy;
                 }
                 DragKind::Resize => {
-                    lay.w = (drag.origin_layout.w + dx).max(90);
-                    lay.h = (drag.origin_layout.h + dy).max(44);
+                    (lay.w, lay.h) = crate::config::snap_panel_size(
+                        &drag.key,
+                        (drag.origin_layout.w + dx).max(90),
+                        (drag.origin_layout.h + dy).max(44),
+                    );
                 }
             }
             return;
@@ -677,7 +680,7 @@ fn cadence(key: &str, animating: bool) -> u128 {
         return 16;
     }
     match key {
-        "dash" | "inputs" | "radar" | "delta_bar" | "ers_hybrid" | "flags" => PEDAL_MS,
+        "dash" | "dash_v3" | "inputs" | "radar" | "delta_bar" | "ers_hybrid" | "flags" => PEDAL_MS,
         "relative" | "standings" => TABLE_MS,
         "radio_tower" => RADIO_MS,
         "map" => MAP_MS,

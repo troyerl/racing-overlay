@@ -1,6 +1,7 @@
 //! Overlay widgets (egui ports of the Python PyQt panels).
 
 mod dash;
+pub(crate) mod dash_v3;
 mod delta_bar;
 mod ers_hybrid;
 mod flags;
@@ -72,6 +73,7 @@ pub fn paint(ui: &mut Ui, key: &str, ctx: &mut WidgetCtx<'_>) {
         "delta_bar" => delta_bar::paint(ui, ctx),
         "inputs" => inputs::paint(ui, ctx),
         "dash" => dash::paint(ui, ctx),
+        "dash_v3" => dash_v3::paint(ui, ctx),
         "relative" => relative::paint(ui, ctx),
         "standings" => standings::paint(ui, ctx),
         "leaderboard_strip" => leaderboard_strip::paint(ui, ctx),

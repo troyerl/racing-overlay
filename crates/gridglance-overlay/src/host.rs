@@ -168,6 +168,7 @@ pub struct OverlayApp {
     session_line_cloud_uploaded_sid: Option<i32>,
     lap_log: LapLogAccum,
     fuel_burn: FuelBurnTracker,
+    caution_tracker: crate::telemetry::CautionTracker,
     pit_loss: PitLossTracker,
     pit_stops: PitStopTracker,
     pace_model: PaceModel,
@@ -285,6 +286,7 @@ impl OverlayApp {
             session_line_cloud_uploaded_sid: None,
             lap_log,
             fuel_burn: FuelBurnTracker::default(),
+            caution_tracker: crate::telemetry::CautionTracker::default(),
             pit_loss: PitLossTracker::default(),
             pit_stops: PitStopTracker::default(),
             pace_model: PaceModel::default(),
@@ -694,6 +696,7 @@ impl OverlayApp {
         let cfg = Arc::clone(&self.state.read().config);
         let needs = cfg.telem_needs();
         self.sysstats.set_enabled(needs.sys, needs.sys_gpu);
+        self.caution_tracker.observe(&mut frame);
         strip_unused_weather(&mut frame, &needs);
 
         let caution = matches!(
@@ -1492,7 +1495,7 @@ impl eframe::App for OverlayApp {
             || keys_layout.iter().any(|(k, _)| {
                 matches!(
                     k.as_str(),
-                    "dash" | "inputs" | "relative" | "standings" | "radio_tower"
+                    "dash" | "dash_v3" | "inputs" | "relative" | "standings" | "radio_tower"
                 )
             });
         // Map open: never sleep — let the vsync'd swap pace the loop.
@@ -1623,7 +1626,7 @@ impl eframe::App for OverlayApp {
         let mut keys_layout = keys_layout;
         keys_layout.sort_by(|(ka, _), (kb, _)| {
             let band = |k: &str| match k {
-                "dash" | "inputs" | "relative" | "standings" | "radio_tower" => 0,
+                "dash" | "dash_v3" | "inputs" | "relative" | "standings" | "radio_tower" => 0,
                 "map" => 1,
                 _ => 2,
             };
@@ -1711,7 +1714,7 @@ impl eframe::App for OverlayApp {
             // driving. Async PBO path — sync Slice glReadPixels stalls the host.
             let use_live_pbo = matches!(
                 key.as_str(),
-                "dash" | "inputs" | "relative" | "standings" | "radio_tower"
+                "dash" | "dash_v3" | "inputs" | "relative" | "standings" | "radio_tower"
             );
             let min_ms = if map_panel {
                 if map_hot {
@@ -1728,7 +1731,7 @@ impl eframe::App for OverlayApp {
                     PANEL_LIVE_WHEN_MAP_HOT_MS
                 } else {
                     match key.as_str() {
-                        "dash" | "inputs" => PANEL_PEDAL_READBACK_MS,
+                        "dash" | "dash_v3" | "inputs" => PANEL_PEDAL_READBACK_MS,
                         "radio_tower" => PANEL_RADIO_READBACK_MS,
                         _ => PANEL_TABLE_READBACK_MS,
                     }
@@ -1936,6 +1939,9 @@ impl eframe::App for OverlayApp {
                                                 .round()
                                                 .max(MIN_PANEL_H as f32)
                                                 as i32;
+                                            let (nw, nh) = crate::config::snap_panel_size(
+                                                &key_clone, nw, nh,
+                                            );
                                             drop(guard);
                                             {
                                                 let mut st = state.write();
@@ -2415,7 +2421,7 @@ impl eframe::App for OverlayApp {
 
         // Live panels first so pedals / row slides hit the screen before map ULWs.
         pending_presents.sort_by_key(|(_, _, _, _, _, key, _)| match key.as_str() {
-            "dash" => 0,
+            "dash" | "dash_v3" => 0,
             "inputs" => 1,
             "relative" | "standings" | "radio_tower" => 2,
             "map" => 3,

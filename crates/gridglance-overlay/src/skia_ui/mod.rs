@@ -4,6 +4,7 @@ mod anim;
 mod canvas;
 mod chrome;
 mod dash;
+pub(crate) mod dash_v3;
 mod fuel_panel;
 mod hwnd;
 mod icons;

@@ -508,7 +508,9 @@ impl Default for MapReadbackPipe {
 
 #[cfg(not(windows))]
 #[derive(Default)]
-pub struct MapReadbackPipe;
+pub struct MapReadbackPipe {
+    pub last_taken_dims: Option<(i32, i32)>,
+}
 
 /// FNV-1a over BGRA — used to skip UpdateLayeredWindow when a panel is unchanged.
 pub fn hash_bgra(data: &[u8]) -> u64 {
